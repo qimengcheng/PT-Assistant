@@ -28,7 +28,6 @@ import { EResultParseStatus, type ISiteMessage, type TSiteID } from "@ptd/site";
 import { sendMessage } from "@/messages.ts";
 import { sanitizeSiteMessageError } from "@/shared/siteMessageError.ts";
 import { formatDate } from "@/options/utils.ts";
-import { useRuntimeStore } from "@/options/stores/runtime.ts";
 import { useMetadataStore } from "@/options/stores/metadata.ts";
 import SiteFavicon from "@/options/components/SiteFavicon/Index.vue";
 
@@ -38,7 +37,6 @@ import { useSiteMessageRead } from "./utils/siteMessageRead.ts";
 const showDialog = defineModel<boolean>();
 
 const { t } = useI18n();
-const runtimeStore = useRuntimeStore();
 const metadataStore = useMetadataStore();
 const messageRead = useSiteMessageRead();
 
@@ -94,6 +92,13 @@ let bodyRequestSeq = 0;
 
 /** 哪一颗按钮在转：两条批量动作不能同时跑，也让转的那颗自己说话 */
 const busyKind = ref<"read" | "delete" | null>(null);
+/**
+ * 上一次批量删除的结果，常驻在列表上方。
+ *
+ * 不用一闪而过的 toast 说这件事：删除牵涉站点那一头，「删没删、刷没刷」必须让人抬眼就能读到
+ * （用户 2026-12-21：点完删除消息还在，不知道是没删除还是没刷新）。
+ */
+const deleteNotice = ref<{ type: "success" | "warning"; text: string } | null>(null);
 
 const isBusy = computed(() => busyKind.value !== null);
 const progress = ref({ done: 0, total: 0 });
@@ -313,6 +318,7 @@ async function loadOne(siteId: TSiteID) {
 
 async function loadAll() {
   isLoadingAll.value = true;
+  deleteNotice.value = null;
   // 「有未读」的口径就是站点报的那个消息数（跟徽章同源，不减本地记账）
   const rows = tableData.value.filter((row) => (row.messageCount ?? 0) > 0);
   groups.value = rows.map((row) => ({
@@ -360,6 +366,7 @@ async function markSelectedAsRead() {
   if (isBusy.value || targets === 0) {
     return;
   }
+  deleteNotice.value = null;
   busyKind.value = "read";
   progress.value = { done: 0, total: targets };
   const doneBySite = new Map<TSiteID, string[]>();
@@ -402,10 +409,12 @@ async function deleteSelected() {
   if (isBusy.value || targets === 0) {
     return;
   }
+  deleteNotice.value = null;
   busyKind.value = "delete";
   progress.value = { done: 0, total: targets };
-  const skipped: string[] = [];
-  const doneSites: TSiteID[] = [];
+  const skipped: { siteId: TSiteID; siteName: string }[] = [];
+  /** 站点侧确实收到 POST 的站 → 请求删的那些 id（可能只发出去一部分，仍要重读核对） */
+  const attempted = new Map<TSiteID, string[]>();
 
   try {
     for (const siteId of siteIds) {
@@ -413,15 +422,18 @@ async function deleteSelected() {
       const siteName = groups.value.find((group) => group.siteId === siteId)?.siteName ?? siteId;
       try {
         const result = await sendMessage("deleteSiteMessages", { siteId, messageIds: ids });
-        // 少于请求条数 = 有几条在那页上根本不存在，等同「没删动」，不能说成功
         if (result.supported && result.status === EResultParseStatus.success && result.handled >= ids.length) {
-          doneSites.push(siteId);
+          attempted.set(siteId, ids);
         } else {
           // 删不动要说出来：报「已删除」而信还在，比不删更糟
-          skipped.push(siteName);
+          skipped.push({ siteId, siteName });
+          // handled > 0 说明已经有一部分 POST 发出去了，站点状态可能变了，必须重读核对
+          if (result.handled > 0) {
+            attempted.set(siteId, ids);
+          }
         }
       } catch {
-        skipped.push(siteName);
+        skipped.push({ siteId, siteName });
       }
       progress.value = { done: progress.value.done + ids.length, total: targets };
       await sleep(300);
@@ -429,11 +441,69 @@ async function deleteSelected() {
   } finally {
     busyKind.value = null;
   }
-  await afterBatch(doneSites);
-  if (skipped.length > 0) {
-    runtimeStore.showSnakebar(t("MyData.allMessages.deleteSkipped", { sites: skipped.join("、") }), {
-      color: "warning",
-    });
+
+  // 以「重读后的信箱」为准，而不是以「POST 已发出」为准：经典 NexusPHP 在缺少动作开关时
+  // 也会回一张 200 的错误页，只看到请求成功就会把没删说成删了、界面却还挂着那一条。
+  // 重读失败（登录态过期 / 站点抽风）单独记一档，既不报成功也不说没删。
+  await Promise.all([...attempted.keys()].map((siteId) => loadOne(siteId)));
+  if (attempted.size > 0) {
+    flushSiteLastUserInfo([...attempted.keys()]);
+  }
+
+  const remainingSites: string[] = [];
+  const unverifiedSites: string[] = [];
+  let removed = 0;
+  let remainingCount = 0;
+  const nextSelected = new Set(selected.value);
+  for (const [siteId, ids] of attempted) {
+    const group = groups.value.find((item) => item.siteId === siteId);
+    const siteName = group?.siteName ?? siteId;
+    if (!group || group.state !== "ok") {
+      unverifiedSites.push(siteName);
+      continue; // 核不出来：选中保留，等用户刷新/去网页端看
+    }
+    const present = new Set(group.messages.map((item) => item.id).filter((id): id is string => !!id));
+    const remaining = ids.filter((id) => present.has(id));
+    removed += ids.length - remaining.length;
+    // 真删掉的退出勾选；还在的**保留勾选**，方便直接重试或去网页端处理
+    for (const id of ids) {
+      if (!present.has(id)) {
+        nextSelected.delete(keyOf(siteId, id));
+      }
+    }
+    if (remaining.length > 0) {
+      remainingSites.push(siteName);
+      remainingCount += remaining.length;
+    }
+  }
+  selected.value = nextSelected;
+
+  const parts: string[] = [];
+  if (removed > 0) {
+    parts.push(t("MyData.allMessages.deleteDone", { n: removed }));
+  }
+  if (remainingSites.length > 0) {
+    parts.push(
+      t("MyData.allMessages.deleteRemaining", {
+        sites: remainingSites.join("、"),
+        n: remainingCount,
+      }),
+    );
+  }
+  if (unverifiedSites.length > 0) {
+    parts.push(t("MyData.allMessages.deleteUnverified", { sites: unverifiedSites.join("、") }));
+  }
+  // 确实没能发出 POST 的站才说「需在网页端处理」；发出过但状态没核清（部分发出）的站
+  // 已经由「仍在信箱里」或「无法确认」那两句说清楚，不再重复报一遍。
+  const notSent = skipped.filter((item) => !attempted.has(item.siteId)).map((item) => item.siteName);
+  if (notSent.length > 0) {
+    parts.push(t("MyData.allMessages.deleteSkipped", { sites: notSent.join("、") }));
+  }
+  if (parts.length > 0) {
+    deleteNotice.value = {
+      type: remainingSites.length > 0 || unverifiedSites.length > 0 || notSent.length > 0 ? "warning" : "success",
+      text: parts.join(" "),
+    };
   }
 }
 
@@ -522,6 +592,16 @@ watch(
         </a-popconfirm>
       </a-flex>
     </div>
+
+    <a-alert
+      v-if="deleteNotice"
+      class="am-delete-notice"
+      :type="deleteNotice.type"
+      :message="deleteNotice.text"
+      show-icon
+      closable
+      @close="deleteNotice = null"
+    />
 
     <div class="am-body">
       <div v-if="groups.length === 0" class="am-hint">
@@ -656,6 +736,10 @@ watch(
 .am-selected {
   font-size: 13px;
   color: rgba(0, 0, 0, 0.65);
+}
+
+.am-delete-notice {
+  margin-bottom: 12px;
 }
 
 .am-body {

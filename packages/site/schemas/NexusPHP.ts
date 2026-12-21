@@ -1416,13 +1416,21 @@ export default class NexusPHP extends PrivateSite {
 
   /**
    * 批量删除。**从信箱页现读现拼**，不写死 action / 参数名：找到那几条的复选框 →
-   * 取它的 `name`（各分支叫 `delchecked[]` 还是别的都不一定）和它所在 `<form>` 的
+   * 取它的 `name`（各分支叫 `delchecked[]` / `messages[]` 还是别的都不一定）和它所在 `<form>` 的
    * action/method，再把表单里其余字段（`returnto`、某些皮肤自带的 authkey、下拉的当前项）
    * 一并照抄提交 —— 跟取正文用列表给的那条链接是同一个理由：**页面自己给的就是该站认的写法**，
    * 凭 NexusPHP 印象写死会让所有站都点不动（v0.31.0 那次写死 `msgid` 就是这么翻车的）。
    *
-   * 一页上常同时挂着「删除」和「移至回收站」两套复选框，所以先挑 action 里带 delete 的那个表单；
-   * 挑不到、但第一个表单的 action 明显是 move/restore 这类**不是删除**的动作时，宁可返回
+   * ⚠️ **必须把「删除」那颗提交按钮的 name/value 也带进 body**（2026-12-21 修）：
+   * 经典 NexusPHP 的列表表单是 `<form action="messages.php">` + 隐藏字段 `action=moveordel`，
+   * PHP 端靠 `if ($_POST['delete'])` 区分删除 / 移动 / 标记已读 —— 提交按钮本身就是动作开关。
+   * 原先这里把 `type=submit` 整类 `continue` 掉了，站点收到的 POST 没有 `delete` 键，只会回一张
+   * HTTP 200 的「没有选择操作」错误页；HTTP 层看不出失败，界面把 handled 当成功、重拉后消息却
+   * 还在（用户 2026-12-21：「点击删除之后，这个消息还在那儿，我都不知道是没删除，还是没刷新」）。
+   * 现在只带上**那一颗**删除按钮（`move` / `markread` 等同表单里的其他提交按钮不能带，带了就会做错事）。
+   *
+   * 一页上常同时挂着「删除」和「移至回收站」两套表单，所以先挑带删除按钮（或 action 里带 delete）
+   * 的那个表单；挑不到、但第一个表单明显是 move/restore 这类**不是删除**的动作时，宁可返回
    * supported:false 也不发这一枪 —— 删不动要说出来，不能报「已删除」。
    */
   public override async deleteMessages(messageIds: string[]): Promise<ISiteMessageActionResult> {
@@ -1445,28 +1453,61 @@ export default class NexusPHP extends PrivateSite {
     }
 
     const formOf = (input: HTMLInputElement) => input.closest("form");
+    const formDesc = (form: HTMLFormElement) =>
+      `${form.getAttribute("action") ?? ""} ${form.getAttribute("name") ?? ""}`;
+    const hiddenActionText = (form: HTMLFormElement) =>
+      (Sizzle("input[type='hidden']", form) as HTMLInputElement[])
+        .filter((input) => /^(action|action_type|op|do|type)$/i.test(input.getAttribute("name") ?? ""))
+        .map((input) => input.value)
+        .join(" ");
+    /** 表单里的提交按钮（`<button>` 缺省 type 也是 submit；`type=button` 的全选键不算） */
+    const submitControls = (form: HTMLFormElement) =>
+      (Sizzle("input[type='submit'], button", form) as Array<HTMLInputElement | HTMLButtonElement>).filter(
+        (el) => el.tagName === "INPUT" || (el.getAttribute("type") ?? "submit").toLowerCase() === "submit",
+      );
+    const controlLabel = (el: Element) =>
+      `${el.getAttribute("name") ?? ""} ${(el as HTMLInputElement).value ?? ""} ${extractContent(el.textContent ?? "")}`;
+    const looksDelete = (el: Element) => /delete|remove|\bdel\b|删/i.test(controlLabel(el));
+    // 同表单里的「移至 / 标记已读 / 恢复」不能当删除按钮带上
+    const looksOtherAction = (el: Element) =>
+      /move|restore|markread|mark\s+as\s+read|\bread\b|已读|已讀|移至|移动|移動|恢复|恢復/i.test(controlLabel(el));
+    const deleteTriggerOf = (form: HTMLFormElement) =>
+      submitControls(form).find((el) => !!el.getAttribute("name") && looksDelete(el) && !looksOtherAction(el));
     const isDeleteForm = (form: HTMLFormElement | null) =>
-      !!form && /delete|remove|del\b/i.test(`${form.getAttribute("action") ?? ""} ${form.getAttribute("name") ?? ""}`);
+      !!form &&
+      (/delete|remove|\bdel\b/i.test(`${formDesc(form)} ${hiddenActionText(form)}`) || !!deleteTriggerOf(form));
     const isMoveForm = (form: HTMLFormElement | null) =>
-      !!form && /move|restore|undelete/i.test(`${form.getAttribute("action") ?? ""} ${form.getAttribute("name") ?? ""}`);
+      !!form && /move|restore|undelete/i.test(`${formDesc(form)} ${hiddenActionText(form)}`);
 
+    const firstForm = formOf(boxes[0]);
     const chosen =
       boxes.find((input) => isDeleteForm(formOf(input))) ??
-      (isMoveForm(formOf(boxes[0])) ? undefined : boxes[0]);
+      (isMoveForm(firstForm) && !isDeleteForm(firstForm) ? undefined : boxes[0]);
     const form = chosen ? formOf(chosen) : null;
     const field = chosen?.name;
     if (!form || !field) {
       return { supported: false, status: EResultParseStatus.parseError, handled: 0 };
     }
 
+    const deleteTrigger = deleteTriggerOf(form);
     const actionUrl = this.resolveSiteUrl(form.getAttribute("action") || this.messageUrl);
     const method = (form.getAttribute("method") || "post").toLowerCase() === "get" ? "get" : "post";
     const body = new URLSearchParams();
     const handled = new Set<string>();
 
-    for (const el of Sizzle("input, select, textarea", form) as HTMLElement[]) {
+    for (const el of Sizzle("input, select, textarea, button", form) as HTMLElement[]) {
+      if ((el as HTMLInputElement).disabled) {
+        continue;
+      }
       const name = el.getAttribute("name");
       if (!name) {
+        continue;
+      }
+      if (el.tagName === "BUTTON") {
+        // 只有点中的那颗删除按钮会被浏览器带进表单数据；其余按钮（移至 / 标记已读）一律不带
+        if (el === deleteTrigger) {
+          body.append(name, el.getAttribute("value") || extractContent(el.textContent ?? "").trim() || "1");
+        }
         continue;
       }
       if (el.tagName === "SELECT") {
@@ -1474,6 +1515,10 @@ export default class NexusPHP extends PrivateSite {
         if (selected) {
           body.append(name, selected.value);
         }
+        continue;
+      }
+      if (el.tagName === "TEXTAREA") {
+        body.append(name, (el as HTMLTextAreaElement).value ?? el.textContent ?? "");
         continue;
       }
       const input = el as HTMLInputElement;
@@ -1486,7 +1531,13 @@ export default class NexusPHP extends PrivateSite {
         }
         continue;
       }
-      if (type === "submit" || type === "button" || type === "reset" || type === "image") {
+      if (type === "submit") {
+        if (input === deleteTrigger) {
+          body.append(name, input.value || "1");
+        }
+        continue;
+      }
+      if (type === "button" || type === "reset" || type === "image") {
         continue;
       }
       body.append(name, input.value ?? "");

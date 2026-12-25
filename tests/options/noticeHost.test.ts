@@ -1,44 +1,59 @@
 /**
- * `src/options/noticeHost.ts` 的行为断言（2026-10-26 换 @zboson/ui 的通知卡片时新增）。
+ * `src/options/noticeHost.ts` 的行为断言（2026-10-26 换 @zboson/ui 的通知卡片时新增，
+ * 2026-12-26 起改为经官方 `noticeGroup` 单例推送，断言同步换成替身服务）。
  *
  * 钉的是三件事，每一件都对应一处「写错了不报错、只在界面上少东西」的形状：
- *  1. 同 id 再来一次必须是**替换** —— 实测组件的 `open()` 是 push（NoticeGroup.js:100），
+ *  1. 同 id 再来一次必须是**替换** —— 实测组件的 `open()` 是 push（NoticeGroup.js:101），
  *     少了那一次 `remove()` 就会像旧版那样「四条并排堆着」；
  *  2. 没有明细时**不许**写 modalTitle / modalText —— 组件要求两个都非空才画那颗「详情」链接，
  *     只给一个就是一颗点了开不出东西的死键；
- *  3. 宿主还没挂上时要**响**，而不是静默把通知丢掉。
+ *  3. 宿主还没挂上时要**响**，而不是静默把通知丢掉（官方单例此时 `open()` 返回 undefined）。
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NoticeGroupItem, NoticeGroupItemInput, NoticeGroupRef } from "@zboson/ui";
+import type { NoticeGroupItem, NoticeGroupItemInput } from "@zboson/ui";
 
-import { openNoticeCard, setNoticeHost } from "@/options/noticeHost.ts";
+import { openNoticeCard } from "@/options/noticeHost.ts";
 
-/** 只实现 NoticeGroupRef 那几个方法，把调用按顺序记下来 */
-function makeFakeGroup() {
+const fake = vi.hoisted(() => {
   const calls: Array<{ m: string; arg: string | NoticeGroupItemInput }> = [];
-  const host: NoticeGroupRef = {
-    nativeElement: null,
-    open(config: NoticeGroupItemInput): NoticeGroupItem {
-      calls.push({ m: "open", arg: config });
-      return { ...config, id: config.id ?? "x", message: config.message ?? "", type: config.type ?? "info", duration: config.duration ?? 5 };
+  let mounted = true;
+  const open = vi.fn((config: NoticeGroupItemInput): NoticeGroupItem | undefined => {
+    // 官方 service 在没挂载时是 `activeNoticeGroup?.open(config)` → 返回 undefined
+    if (!mounted) return undefined;
+    calls.push({ m: "open", arg: config });
+    return { ...config, id: config.id ?? "x", message: config.message ?? "", type: config.type ?? "info", duration: config.duration ?? 5 };
+  });
+  const remove = vi.fn((id: string): void => {
+    if (!mounted) return;
+    calls.push({ m: "remove", arg: id });
+  });
+  return {
+    calls,
+    open,
+    remove,
+    setMounted(v: boolean) {
+      mounted = v;
     },
-    newNotice(): NoticeGroupItem {
-      throw new Error("这条判据不走 newNotice");
-    },
-    remove(id: string): void {
-      calls.push({ m: "remove", arg: id });
-    },
-    removeNotification(id: string): void {
-      calls.push({ m: "removeNotification", arg: id });
-    },
-    clear(): void {
-      calls.push({ m: "clear", arg: "" });
+    reset() {
+      calls.length = 0;
+      mounted = true;
+      open.mockClear();
+      remove.mockClear();
     },
   };
-  return { host, calls };
-}
+});
+
+vi.mock("@zboson/ui", () => ({
+  noticeGroup: {
+    open: (config: NoticeGroupItemInput) => fake.open(config),
+    remove: (id: string) => fake.remove(id),
+    newNotice: () => undefined,
+    removeNotification: () => {},
+    clear: () => {},
+  },
+}));
 
 const card = {
   id: "reseed-done",
@@ -48,64 +63,71 @@ const card = {
 };
 
 afterEach(() => {
-  setNoticeHost(null);
+  fake.reset();
   vi.restoreAllMocks();
 });
 
-describe("通知卡片宿主", () => {
+describe("通知卡片（经官方 noticeGroup 单例）", () => {
   it("同 id 先撤旧卡再开新卡（顺序反了就会叠着堆）", () => {
-    const { host, calls } = makeFakeGroup();
-    setNoticeHost(host);
     openNoticeCard(card);
-    expect(calls.map((c) => c.m)).toEqual(["remove", "open"]);
-    expect(calls[0].arg).toBe("reseed-done");
+    expect(fake.calls.map((c) => c.m)).toEqual(["remove", "open"]);
+    expect(fake.calls[0].arg).toBe("reseed-done");
   });
 
   it("id / type / title / message / duration 原样交给组件", () => {
-    const { host, calls } = makeFakeGroup();
-    setNoticeHost(host);
     openNoticeCard({ ...card, duration: 8 });
-    expect(calls[1].arg).toMatchObject({ id: "reseed-done", type: "success", title: "辅种完成", message: "3 个任务", duration: 8 });
+    expect(fake.calls[1].arg).toMatchObject({ id: "reseed-done", type: "success", title: "辅种完成", message: "3 个任务", duration: 8 });
   });
 
   it("有明细：整段进详情弹窗，逐行用换行连起来", () => {
-    const { host, calls } = makeFakeGroup();
-    setNoticeHost(host);
     openNoticeCard({ ...card, details: ["A 站 · 玩具总动员", "B 站 · 玩具总动员"] });
-    const sent = calls[1].arg as NoticeGroupItemInput;
+    const sent = fake.calls[1].arg as NoticeGroupItemInput;
     expect(sent.modalText).toBe("A 站 · 玩具总动员\nB 站 · 玩具总动员");
     expect(sent.modalTitle).toBe("辅种完成");
   });
 
   it("没明细：modalTitle 与 modalText 一个都不写（写了就是颗死键）", () => {
-    const { host, calls } = makeFakeGroup();
-    setNoticeHost(host);
     openNoticeCard({ ...card, details: [] });
-    const sent = calls[1].arg as NoticeGroupItemInput;
+    const sent = fake.calls[1].arg as NoticeGroupItemInput;
     expect(sent.modalTitle).toBeUndefined();
     expect(sent.modalText).toBeUndefined();
   });
 
   it("「详情」那颗链接的文字由调用方给（组件默认值是硬编码中文）", () => {
-    const { host, calls } = makeFakeGroup();
-    setNoticeHost(host);
     openNoticeCard({ ...card, details: ["A 站"], detailText: "Details" });
-    expect((calls[1].arg as NoticeGroupItemInput).detailText).toBe("Details");
+    expect((fake.calls[1].arg as NoticeGroupItemInput).detailText).toBe("Details");
   });
 
-  it("宿主没挂上：console.error 响一条，且不许抛异常打断调用方", () => {
+  it("宿主没挂上（官方单例 open 返回 undefined）：console.error 响一条，且不许抛异常打断调用方", () => {
+    fake.setMounted(false);
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(() => openNoticeCard(card)).not.toThrow();
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(fake.calls).toEqual([]);
   });
 
-  it("卸载后（宿主置 null）同样不画、也要响", () => {
-    const { host } = makeFakeGroup();
-    setNoticeHost(host);
-    setNoticeHost(null);
+  it("宿主卸载后（官方单例注销）同样不画、也要响", () => {
+    fake.setMounted(false);
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     openNoticeCard(card);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("官方 noticeGroup 单例接线", () => {
+  const readSrc = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8").replace(/\r\n/g, "\n");
+
+  it("noticeHost 直接调官方的 noticeGroup，不再存外部传进来的宿主实例", () => {
+    const src = readSrc("../../src/options/noticeHost.ts");
+    expect(src).toContain("noticeGroup.open(");
+    expect(src).not.toContain("setNoticeHost");
+  });
+
+  it("App.vue 只挂载一次 <a-notice-group />，不再把 ref 转交给别的模块", () => {
+    const src = readSrc("../../src/entrypoints/options/App.vue");
+    expect(src).toContain("<a-notice-group />");
+    expect(src).not.toContain("noticeGroupRef");
+    expect(src).not.toContain("setNoticeHost");
   });
 });
 

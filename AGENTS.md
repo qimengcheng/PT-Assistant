@@ -238,6 +238,11 @@ git ls-remote origin refs/heads/master         # 必须：trust-but-verify
 - **不擅自** `reset` / `force push` / 删 tag。需要改写已推送历史时先说明并取得用户同意，
   同意后用 `--force-with-lease`（比 `--force` 安全，会先校验远端未被他人改动），并先拉备份分支。
 - 远端：`https://github.com/qimengcheng/PT-Assistant.git`（master 为默认分支）。
+- **push 完不算收工**：还要按 §2.3 重建一次验收构建（`node scripts/build-verify.mjs`），让 `dist-verify`
+  指向刚推送的版本，并提醒用户刷新扩展。只 push 不重建，用户那边加载的仍是旧代码。
+- **发版别忘首页「最近更新」**：凡是用户看得见的改动，提交前先在 `src/options/data/recentUpdates.json`
+  最前面补一条（写法见 §3.7，时间取该版本提交的作者时间）。漏了这步，首页那块更新记录就停在上一版
+  （v0.138.0 漏过一次，用户追问才补）；纯 docs / CI / 脚本类版本按 §3.7 不占条目。
 
 ### 1.6 未推送的小改动要合进上一条提交，不要新开版本号
 
@@ -401,6 +406,30 @@ filter-entrypoint/mv3/mv2/analyze/debug/level），隔离靠 `wxt.config.ts` 里
 
 **验收期间用户如果发现界面变了**：说明另一个会话构建完并把联接换走了。让他看
 `dist-verify` 目标目录里的 `BUILDINFO.json`（version / session / gitHead / builtAt）即可判定是哪份。
+
+### 2.3 发版后必须同步重建验收构建（用户 2026-12-25 明确要求）
+
+**「提交 + 推送」≠「发版完成」**：用户浏览器加载的是 `dist-verify`，只 push 不重建，他刷新扩展后看到的
+仍是旧代码（实例：v0.138.0 推送后 `dist-verify` 还指着 12 月 21 日构建的 0.137.3，用户问「验证版更新了吗」）。
+
+所以每次 commit + push 之后，固定补做这一步：
+
+```bash
+node scripts/build-verify.mjs          # 等价 pnpm build；不带 PTD_SESSION 即 owner 桶，正是用户加载的那份
+readlink dist-verify                   # 应指向 dist-owner-<新版本>/chrome-mv3
+grep -o '"version":"[^"]*"' dist-verify/manifest.json   # 应等于 package.json 的新版本
+cat dist-verify/BUILDINFO.json         # version / gitHead 应为本次新提交的 sha 前缀 / builtAt 为刚构建的时间
+```
+
+- **不要为了「agent 不许碰 owner 桶」而改带 `PTD_SESSION=<自己>`**（§2.1 那条是给并行会话做功能验收时防互相
+  覆盖用的）：这里的目的是把用户固定加载的那份刷新到刚发出去的版本，构建完必须让 `dist-verify` 换指到新产物；
+  带 `PTD_SESSION` 也会换指，但会在用户原来的 `owner` 桶外再留一份以 agent 命名的目录，徒增清理负担。
+- 构建成功后要**提醒用户**：`chrome://extensions` 里点一次刷新（未打包扩展不热更新）；加载路径没变，extension id
+  与站点配置、下载器设置都不会丢。
+- **收尾清理旧快照可能抛错**：`pruneOldSessionDirs` 删旧 `dist-owner-<旧版本>` 走回收站垫片，可能报
+  `[safe-delete] 操作失败 … ETIMEDOUT` 让脚本以非零退出。**换指与 BUILDINFO 写入在这之前已完成**，
+  所以先按上面四条核对联接与版本，确认已换指就照常告知用户；残留的旧目录不影响运行，下次构建会自动重试清理
+  （脚本按 30 分钟 mtime 门限保护同会话另一路构建，所以间隔太短时也会保留，属预期）。
 
 ### 2.4 Firefox 产物由 CI 构建
 

@@ -1,41 +1,79 @@
 {
   "_comment": "本文件由 `node scripts/gen-agent-stats.mjs` 从 git 历史生成，请勿手改；提交历史变了就重跑。",
-  "generatedAt": "2026-10-24",
-  "headSha": "597f1f0",
-  "headVersion": "0.125.3",
+  "generatedAt": "2026-12-25",
+  "headSha": "d54df20",
+  "headVersion": "0.138.2",
   "span": {
-    "commits": 497,
-    "matched": 496,
-    "feat": 121,
+    "commits": 544,
+    "matched": 543,
+    "feat": 134,
     "firstDate": "2026-10-02",
-    "lastDate": "2026-10-24",
+    "lastDate": "2026-12-25",
     "versionFrom": "0.1.0",
-    "versionTo": "0.125.3"
+    "versionTo": "0.138.2"
   },
   "totals": {
-    "handAdd": 114621,
-    "handDel": 20639,
-    "bulkAdd": 93352
+    "handAdd": 124848,
+    "handDel": 21953,
+    "bulkAdd": 94391
   },
   "agents": [
     {
       "name": "Qoder",
-      "commits": 403,
-      "feat": 107,
-      "handAdd": 60309,
-      "handDel": 12967,
-      "bulkAdd": 3724,
+      "commits": 443,
+      "feat": 119,
+      "handAdd": 69797,
+      "handDel": 14095,
+      "bulkAdd": 4411,
       "firstDate": "2026-10-03",
-      "lastDate": "2026-10-24",
+      "lastDate": "2026-11-14",
       "versionFrom": "0.19.1",
-      "versionTo": "0.125.3",
+      "versionTo": "0.137.2",
       "partners": [
         {
           "name": "Qwen3.8-Flash",
-          "count": 401
+          "count": 411
         },
         {
           "name": "DeepSeek-V4.1-Flash",
+          "count": 25
+        },
+        {
+          "name": "Qwen4-Max-Preview",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "name": "WorkBuddy",
+      "commits": 31,
+      "feat": 7,
+      "handAdd": 28126,
+      "handDel": 1569,
+      "bulkAdd": 87925,
+      "firstDate": "2026-10-02",
+      "lastDate": "2026-12-25",
+      "versionFrom": "0.1.0",
+      "versionTo": "0.138.2",
+      "partners": [
+        {
+          "name": "GLM-5.3-Flash",
+          "count": 12
+        },
+        {
+          "name": "Space Bunny",
+          "count": 8
+        },
+        {
+          "name": "DeepSeek-V4.1-Flash",
+          "count": 6
+        },
+        {
+          "name": "Hy4 preview",
+          "count": 3
+        },
+        {
+          "name": "Hy4",
           "count": 2
         }
       ]
@@ -55,36 +93,6 @@
         {
           "name": "Space Bunny",
           "count": 31
-        }
-      ]
-    },
-    {
-      "name": "WorkBuddy",
-      "commits": 24,
-      "feat": 6,
-      "handAdd": 27387,
-      "handDel": 1383,
-      "bulkAdd": 87573,
-      "firstDate": "2026-10-02",
-      "lastDate": "2026-10-20",
-      "versionFrom": "0.1.0",
-      "versionTo": "0.120.0",
-      "partners": [
-        {
-          "name": "GLM-5.3-Flash",
-          "count": 12
-        },
-        {
-          "name": "Space Bunny",
-          "count": 8
-        },
-        {
-          "name": "Hy4 preview",
-          "count": 3
-        },
-        {
-          "name": "DeepSeek-V4.1-Flash",
-          "count": 1
         }
       ]
     },
@@ -146,19 +154,19 @@
   "models": [
     {
       "name": "Qwen3.8-Flash",
-      "commits": 419,
-      "feat": 108,
-      "handAdd": 66917,
-      "handDel": 13505,
-      "bulkAdd": 3727,
+      "commits": 429,
+      "feat": 113,
+      "handAdd": 70467,
+      "handDel": 13758,
+      "bulkAdd": 3749,
       "firstDate": "2026-10-02",
-      "lastDate": "2026-10-24",
+      "lastDate": "2026-11-06",
       "versionFrom": "0.5.0",
-      "versionTo": "0.125.1",
+      "versionTo": "0.135.0",
       "partners": [
         {
           "name": "Qoder",
-          "count": 401
+          "count": 411
         },
         {
           "name": "千问办公",
@@ -189,6 +197,28 @@
         {
           "name": "WorkBuddy",
           "count": 8
+        }
+      ]
+    },
+    {
+      "name": "DeepSeek-V4.1-Flash",
+      "commits": 31,
+      "feat": 7,
+      "handAdd": 10255,
+      "handDel": 922,
+      "bulkAdd": 973,
+      "firstDate": "2026-10-20",
+      "lastDate": "2026-12-25",
+      "versionFrom": "0.120.0",
+      "versionTo": "0.138.2",
+      "partners": [
+        {
+          "name": "Qoder",
+          "count": 25
+        },
+        {
+          "name": "WorkBuddy",
+          "count": 6
         }
       ]
     },
@@ -229,24 +259,20 @@
       ]
     },
     {
-      "name": "DeepSeek-V4.1-Flash",
-      "commits": 3,
-      "feat": 1,
-      "handAdd": 4947,
-      "handDel": 51,
-      "bulkAdd": 0,
-      "firstDate": "2026-10-20",
-      "lastDate": "2026-10-24",
-      "versionFrom": "0.120.0",
-      "versionTo": "0.125.3",
+      "name": "Qwen4-Max-Preview",
+      "commits": 7,
+      "feat": 2,
+      "handAdd": 1249,
+      "handDel": 83,
+      "bulkAdd": 31,
+      "firstDate": "2026-11-14",
+      "lastDate": "2026-11-14",
+      "versionFrom": "0.136.0",
+      "versionTo": "0.137.2",
       "partners": [
         {
           "name": "Qoder",
-          "count": 2
-        },
-        {
-          "name": "WorkBuddy",
-          "count": 1
+          "count": 7
         }
       ]
     },
@@ -265,6 +291,24 @@
         {
           "name": "WorkBuddy",
           "count": 3
+        }
+      ]
+    },
+    {
+      "name": "Hy4",
+      "commits": 2,
+      "feat": 0,
+      "handAdd": 120,
+      "handDel": 107,
+      "bulkAdd": 13,
+      "firstDate": "2026-11-14",
+      "lastDate": "2026-11-14",
+      "versionFrom": "0.135.1",
+      "versionTo": "0.137.1",
+      "partners": [
+        {
+          "name": "WorkBuddy",
+          "count": 2
         }
       ]
     }

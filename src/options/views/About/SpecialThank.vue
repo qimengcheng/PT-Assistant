@@ -72,11 +72,21 @@ const BRANDS: Record<string, { vendor?: string; logo: string }> = {
     vendor: "千问",
     logo: "https://img.alicdn.com/imgextra/i4/O1CN01OXv3EM1FN8t9W4P79_!!6000000000474-2-tps-80-80.png",
   },
+  // Qwen 家族通用图标，与 Qwen3.8-Flash 共用（2026-12-25 实测 200 / 1,658 B / 0.21s）
+  "Qwen4-Max-Preview": {
+    vendor: "千问",
+    logo: "https://img.alicdn.com/imgextra/i4/O1CN01OXv3EM1FN8t9W4P79_!!6000000000474-2-tps-80-80.png",
+  },
   // 官网首页 <link rel=icon> 自己声明的就是这一条（225×225，实测 200 / 209,762 B / 0.15s）。
   // 另外两条都不适合：`/favicon.svg` 是 404，`chat.deepseek.com/favicon.svg` 实测 429 限流。
   "DeepSeek-V4.1-Flash": { vendor: "深度求索", logo: "https://www.deepseek.com/favicon.ico" },
   "GLM-5.3-Flash": { vendor: "智谱", logo: "https://www.zhipuai.cn/favicon.png" },
   "Hy4 preview": {
+    vendor: "腾讯混元",
+    logo: "https://cdn-portal.hunyuan.tencent.com/public/static/logo/logo.png",
+  },
+  // 与 Hy4 preview 是同一个模型的历史写法；统计里按用户 2026-12-25 口径保留两行，图标与厂商一致
+  Hy4: {
     vendor: "腾讯混元",
     logo: "https://cdn-portal.hunyuan.tencent.com/public/static/logo/logo.png",
   },

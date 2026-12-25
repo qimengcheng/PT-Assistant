@@ -793,6 +793,8 @@
       "copyLinkFailed": "Failed to copy download link",
       "copyLinkSuccess": "Download link copied to clipboard",
       "localDownload": "Download Torrent File Locally",
+      "reseedAsBase": "Keep-upload with this as base",
+      "reseedAsBasePeers": "Keep-upload with this as base · {count} same-size matches (base downloads first, then the other {count} are sent)",
       "sendToDefault": "Send to Default Downloader",
       "sendToDownloader": "Send to Downloader"
     },
@@ -1006,6 +1008,11 @@
       "manageSnapshots": "Search Snapshots",
       "searchPlanGone": "The search plan you were using no longer exists. Pick the search scope or plan again.",
       "searchStartFailed": "Search failed to start: {reason}"
+    },
+    "singleReseed": {
+      "chip": "Reseed from selection · {count} same-size",
+      "chipSolo": "Reseed from selection",
+      "tip": "Uses the selected row as the base and brings every other row in this list whose Size column shows the same value into keep-upload detection (fingerprint checks still drop different content). With no same-size matches it falls back to a single-item keep-upload."
     },
     "siteFilter": {
       "all": "All Site"

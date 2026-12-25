@@ -793,6 +793,8 @@
       "copyLinkFailed": "复制下载链接失败",
       "copyLinkSuccess": "下载链接已复制到剪贴板",
       "localDownload": "下载种子文件到本地",
+      "reseedAsBase": "以这条为基准辅种",
+      "reseedAsBasePeers": "以这条为基准辅种 · 匹配同尺寸 {count} 条（先下载基准，再推送其余 {count} 站）",
       "sendToDefault": "发送到默认下载器",
       "sendToDownloader": "发送到下载器"
     },
@@ -1006,6 +1008,11 @@
       "manageSnapshots": "搜索快照",
       "searchPlanGone": "刚才用的搜索方案已经不在了，请重新选一次搜索范围或搜索方案",
       "searchStartFailed": "搜索启动失败：{reason}"
+    },
+    "singleReseed": {
+      "chip": "以所选为基准辅种 · 同尺寸 {count} 条",
+      "chipSolo": "以所选为基准辅种",
+      "tip": "以勾选的这一条为基准，自动把本列表里「大小显示相同」的其他站一并带入辅种检测（指纹校验仍会剔除内容不同的条目）。没有同尺寸其他站时按单条辅种处理。"
     },
     "siteFilter": {
       "all": "全部站点"

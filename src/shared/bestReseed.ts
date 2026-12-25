@@ -151,3 +151,49 @@ export function findBestReseedGroup<T extends IReseedGroupRow>(
 ): IReseedGroup<T> | null {
   return findAllReseedGroups(rows, sizeKey)[0] ?? null;
 }
+
+/**
+ * 以**指定的一条**为基准，把它和同一档（`sizeKey` 相同）的其他行收成一组，基准排第一。
+ *
+ * 为什么要这一条：`findAllReseedGroups` 只按「站点数最多」挑档，而用户常常是指着列表里
+ * 某一行说「就下这条，同款的那几个站一起辅」（截图里第一条 8.02 GiB 那样只有单站收录的档
+ * 在「更多辅种组合」里压根不出现 —— 那里只收 ≥2 站的档）。这里不重排、不要求基准那档有同伴：
+ * 没有同伴时返回 `[pivot]`，交给辅种检测弹窗照旧按单条流程走。
+ *
+ * 口径与 `findAllReseedGroups` **完全一致**（同一个 `sizeKey`，界面传 `formatSize` 的显示值）：
+ * 看到的大小一样就算同一份，内容是否真一致由弹窗里的指纹校验负责剔除，不在这里做标题相似度。
+ *
+ * 排第一的是 `pivot` 而不是列表顺序第一条：辅种弹窗的基准取 `items[0]`（见 `KeepUploadDialog`
+ * 的 `listItemBase` / `baseId`），顺序错了基准就会变成另一条，整个「基准先下、其余推送」的链
+ * 会挂到错误的内容上。
+ *
+ * 基准自己大小拿不出（缺字段 / 0 / NaN）时只返回它自己 —— 否则 `formatSize(0)` 会把所有
+ * 「没报大小」的行凑成一档。
+ *
+ * 排除自己按 `uniqueId` 也算一次：列表页勾选给出来的是行对象的副本时（a-table 的
+ * `rowSelection.onChange` 给的是数据源原对象，但不保证永远如此），只比引用会把基准自己
+ * 再收一遍，变成「基准于是其他种子」的重复条目。
+ */
+export function findReseedGroupOf<T extends IReseedGroupRow>(
+  rows: T[] | null | undefined,
+  pivot: T,
+  sizeKey: (row: T) => string | null | undefined = exactBytesKey,
+): T[] {
+  if (toSizeBytes(pivot?.size) === null) return [pivot];
+  const pivotKey = sizeKey(pivot);
+  if (!pivotKey) return [pivot];
+
+  const pivotId = (pivot as { uniqueId?: unknown }).uniqueId;
+  const peers = (rows ?? []).filter((row) => {
+    if (!row || typeof row !== "object") return false;
+    if (row === pivot) return false;
+    if (pivotId !== undefined) {
+      const id = (row as { uniqueId?: unknown }).uniqueId;
+      if (id !== undefined && id === pivotId) return false;
+    }
+    if (toSizeBytes(row.size) === null) return false;
+    return sizeKey(row) === pivotKey;
+  });
+
+  return [pivot, ...peers];
+}

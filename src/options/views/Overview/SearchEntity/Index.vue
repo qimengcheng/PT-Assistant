@@ -50,6 +50,7 @@ import { TORRENT_STATUS_META } from "./torrentStatusMeta.ts";
 import { countCompare, commentsHref, countText } from "@/shared/torrentCount.ts";
 import { bumpSearchGeneration, doSearch, retrySearch, searchPlanStatus, searchQueue } from "./utils/search";
 import { pageOfSortedRows, pickSortColumns, scrollRowIntoView } from "./utils/locate.ts";
+import { searchReseedGroupAround } from "./utils/reseed.ts";
 import RecommendationMenu from "@/options/views/Layout/RecommendationMenu.vue";
 
 // 本文件名为 Index.vue，与 MyData/Index.vue 同名；<script setup> 推断出的
@@ -189,9 +190,10 @@ const fullTableHeader = computed(
         // ⚠️ 必须写死：这张表带 scroll.y（fixed 布局），列宽只从 column.width 取。
         // 不写就没有 <col>，那一列永远跟着内容走 —— 而本页会因搜索结果刷新整表重排，
         // 列宽跟着抖一下（用户看到的「刷新时整张表在动」）。
-        // 数值：ActionTd 在 compact 档是四颗 small 纯图标键（a-space-compact 把 size 传给
-        // 子按钮）→ 4×24 减掉 3×1px 贴合 = 93，加 small 单元格内衬 8+8 = 109。
-        width: 110,
+        // 数值：ActionTd 在 compact 档是五颗 small 纯图标键（a-space-compact 把 size 传给
+        // 子按钮）→ 5×24 减掉 4×1px 贴合 = 116，加 small 单元格内衬 8+8 = 132，余量给到 138。
+        // 第五颗是「以这条为基准辅种」按钮，见 ActionTd 的 keepUploadTorrentItems。
+        width: 138,
         props: { disabled: true },
       },
     ] as ITableColumn[],
@@ -404,6 +406,26 @@ const tablePagination = computed(() =>
     },
   }),
 );
+
+/**
+ * 行内那颗「以这条为基准辅种」要带进弹窗的种子集：这一行排第一（= 基准），后面跟列表里
+ * 同尺寸显示值的其他行（判据 `shared/bestReseed.ts` 的 `findReseedGroupOf`，sizeKey 走
+ * `utils/reseed.ts`，与「最佳辅种」chip 同一口径）。
+ *
+ * 用的是 `tableItems`（当前筛选后、跨页的全部结果），不是当前这一页 —— 同尺寸的同伴常被
+ * 翻页拆开，只看本页会漏。
+ */
+function rowReseedItems(record: ISearchResultTorrent) {
+  return searchReseedGroupAround(tableItems.value, record);
+}
+
+/** 行内辅种按钮的悬停文案：有同尺寸同伴就报出条数，没有就退回单条说法（不写「同尺寸 0 条」） */
+function rowReseedTooltip(record: ISearchResultTorrent) {
+  const peers = rowReseedItems(record).length - 1;
+  return peers > 0
+    ? t("SearchEntity.ActionTd.reseedAsBasePeers", { count: peers })
+    : t("SearchEntity.ActionTd.reseedAsBase");
+}
 
 /** a-table 没有 v-model，行选择通过 rowSelection.selectedRowKeys + onChange 双向同步 */
 const tableSelectedRowKeys = computed(() => tableSelectedRaw.value.map((x) => x.uniqueId));
@@ -861,7 +883,10 @@ const hasSearchStatus = computed<boolean>(() => {
 
         <a-divider type="vertical" class="mx-2" />
 
-        <ActionTd :torrent-items="tableSelectedRaw" />
+        <!-- 只勾中一条时把这颗藏掉：那一档改走提示条里那颗「以所选为基准辅种」chip，
+             由它把同尺寸的其他站一起带进去；两条路并存会给同一个单条勾选状态两种不同结果
+             （工具条这颗只会带勾中的那一条，不扩同尺寸）。≥2 条仍是这里手选 → 原样打开。 -->
+        <ActionTd :torrent-items="tableSelectedRaw" :show-keep-upload-btn="tableSelectedRaw.length !== 1" />
 
         <a-divider type="vertical" class="mx-2" />
 
@@ -1063,7 +1088,14 @@ const hasSearchStatus = computed<boolean>(() => {
 
             <!-- 其他操作 -->
             <template v-else-if="column.key === 'action'">
-              <ActionTd :torrent-items="[record]" density="compact" :show-keep-upload-btn="false" />
+              <!-- 行内按钮：种子集换成「这一行 + 同尺寸其他行」，其余四颗（下载 / 复制 / 存盘）
+                   仍只作用于 [record] —— keepUploadTorrentItems 与 torrentItems 是分开的两个 prop。 -->
+              <ActionTd
+                :torrent-items="[record]"
+                :keep-upload-torrent-items="rowReseedItems(record)"
+                :keep-upload-tooltip="rowReseedTooltip(record)"
+                density="compact"
+              />
             </template>
           </template>
         </a-table>

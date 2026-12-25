@@ -1,8 +1,28 @@
 {
-  "generatedAt": "2026-12-25 19:24:30",
-  "headSha": "d0bddfd",
+  "generatedAt": "2026-12-25 22:22:00",
+  "headSha": "e5cb5ae",
   "appendOnly": "这个文件是累积档案：每条只能往最前面加，任何一条都不许删 —— 见 AGENTS.md §3.7 与 scripts/check-recent-updates.mjs",
   "versions": [
+    {
+      "version": "0.138.2",
+      "date": "2026-12-25 22:21:01",
+      "added": [],
+      "improved": [
+        "界面底层组件库跟随上游升级到 0.0.4：表格的筛选、排序与勾选保留在翻页和刷新后更稳定，标签关闭、窄屏分页尺寸等细节按新版修正，弹窗、下拉等组件也减少了不必要的重绘"
+      ],
+      "addedTotal": 0,
+      "improvedTotal": 1
+    },
+    {
+      "version": "0.138.1",
+      "date": "2026-12-25 19:22:08",
+      "added": [],
+      "improved": [
+        "首页「最近更新」补上了上一版漏记的说明：搜索页「以某条为基准辅种」的两项新增与一项调整现在能在更新记录里看到"
+      ],
+      "addedTotal": 0,
+      "improvedTotal": 1
+    },
     {
       "version": "0.138.0",
       "date": "2026-12-25 18:56:29",

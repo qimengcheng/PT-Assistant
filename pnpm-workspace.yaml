@@ -61,5 +61,10 @@ allowBuilds:
 # CI 的 `pnpm install --frozen-lockfile` 吃同一道闸，所以这两行要入库（不是本机绕法）。
 minimumReleaseAgeExclude:
   - "@zboson/icons@1.1.2 || 1.1.3"
-  - "@zboson/ui@0.0.1 || 0.0.2"
-  - "@zboson/cssinjs@1.1.1"
+  - "@zboson/ui@0.0.1 || 0.0.2 || 0.0.4"
+  - "@zboson/cssinjs@1.1.1 || 1.2.2"
+  - "@v-c/color-picker@1.1.5"
+  - "@v-c/dropdown@1.1.9"
+  - "@v-c/mentions@1.3.5"
+  - "@v-c/progress@1.1.8"
+  - "@v-c/slider@1.1.15"

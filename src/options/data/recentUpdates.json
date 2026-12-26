@@ -1,8 +1,18 @@
 {
-  "generatedAt": "2026-12-26 00:34:04",
-  "headSha": "6cedf96",
+  "generatedAt": "2026-12-26 09:03:31",
+  "headSha": "1032820",
   "appendOnly": "这个文件是累积档案：每条只能往最前面加，任何一条都不许删 —— 见 AGENTS.md §3.7 与 scripts/check-recent-updates.mjs",
   "versions": [
+    {
+      "version": "0.138.6",
+      "date": "2026-12-26 09:03:42",
+      "added": [],
+      "improved": [
+        "右上角通知卡片的关闭动画修正：几张卡片叠在一起时，非最上面那张关掉不再斜着往上飞，改为保持当前位置水平向右滑出，其余卡片平滑上移补位"
+      ],
+      "addedTotal": 0,
+      "improvedTotal": 1
+    },
     {
       "version": "0.138.4",
       "date": "2026-12-26 00:34:14",

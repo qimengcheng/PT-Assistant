@@ -23,7 +23,7 @@ import type {
   IKeepUploadTaskItem,
 } from "@/shared/types.ts";
 
-import { skipCheckingFor, withReseedSkipChecking } from "./sendOptions.ts";
+import { skipCheckingFor, withReseedDownloaderSwitches, withReseedSkipChecking } from "./sendOptions.ts";
 import { reseedStage, type IReseedItemStatus, type TReseedStage } from "./seedVerify.ts";
 
 /** 发基准失败到几次就不再自动重试（没网 / 种子链接失效那种，重试一百次也不会成） */
@@ -458,10 +458,12 @@ export async function sendReseedBatch<T>(params: {
 }
 
 /**
- * 发一条种子时的 `addTorrentOptions`：任务上存的那一份 + 辅种特有的两件事。
+ * 发一条种子时的 `addTorrentOptions`：任务上存的那一份 + 辅种特有的三件事。
  *
  * 1. **跳过校验**按「是不是列表第一条基准那条」分档（判据在 `sendOptions.ts`）；
- * 2. `$torrent.title$` / `$torrent.siteName$` 那批模板要展开 —— 保存路径和标签里写宏是
+ * 2. 下载器设置里勾了「顺序下载 / 先下载首尾」的话跟着带上（只认那两组开关，判据同样在
+ *    `sendOptions.ts` 的 `withReseedDownloaderSwitches`）；
+ * 3. `$torrent.title$` / `$torrent.siteName$` 那批模板要展开 —— 保存路径和标签里写宏是
  *    常规用法，不展开的话种子会直接落到一个叫 `$torrent.title$` 的目录里。
  *
  * `siteName` 由调用方给：设置页拿的是 pinia store 的 `getSiteName()`，后台拿的是
@@ -472,8 +474,13 @@ export function buildReseedAddTorrentOptions(params: {
   item: IKeepUploadTaskItem;
   /** 列表第一条（=基准）；`baseLocal` 那种任务传 null */
   baseEntry: IKeepUploadTaskItem | null;
-  /** 下载器那一份配置，只用 `feature.DefaultAutoStart` */
-  downloader: { feature?: { DefaultAutoStart?: boolean } } | undefined;
+  /** 下载器那一份配置：`feature.DefaultAutoStart` 决定是否暂停，`advanceAddTorrentOptions` 里的顺序开关跟着继承 */
+  downloader:
+    | {
+        feature?: { DefaultAutoStart?: boolean };
+        advanceAddTorrentOptions?: Record<string, unknown>;
+      }
+    | undefined;
   siteName: string;
   now?: Date;
 }): CAddTorrentOptions {
@@ -489,13 +496,16 @@ export function buildReseedAddTorrentOptions(params: {
     "date:MM": format(now, "MM"),
     "date:DD": format(now, "dd"),
   };
-  const plainOptions: CAddTorrentOptions = {
-    localDownload: true,
-    // 与普通下载保持一致：是否暂停由下载器的「自动开始」设置决定。
-    addAtPaused: !(downloader?.feature?.DefaultAutoStart ?? true),
-    savePath: task.downloadOptions.savePath || "",
-    ...task.downloadOptions.addTorrentOptions,
-  };
+  const plainOptions: CAddTorrentOptions = withReseedDownloaderSwitches(
+    {
+      localDownload: true,
+      // 与普通下载保持一致：是否暂停由下载器的「自动开始」设置决定。
+      addAtPaused: !(downloader?.feature?.DefaultAutoStart ?? true),
+      savePath: task.downloadOptions.savePath || "",
+      ...task.downloadOptions.addTorrentOptions,
+    },
+    downloader?.advanceAddTorrentOptions,
+  );
   // 默认带「这一条所属站点」的站名标签（用户 2026-11-14：辅种推下去的种子不该没标签）。
   // 补在发送这一刻而不是建任务时：存量任务、手动与后台两条路都吃得到；任务上显式填过的标签优先。
   // 空串也走默认 —— 空串会被下载器当成一次「清空标签」的指令（与 reseedScanHandoff.ts 同一口径）。

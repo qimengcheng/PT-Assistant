@@ -35,6 +35,52 @@ export function withReseedSkipChecking(options: CAddTorrentOptions): CAddTorrent
 }
 
 /**
+ * 辅种推送要跟着下载器设置继承的那几个「下载顺序」开关的键名。
+ *
+ * qBittorrent 与 Deluge 的键名不同，两组都带上：客户端只遍历自己声明过的那批布尔键
+ * （`qBittorrent.ts:486-500`、`Deluge.ts:366-383`），不认识的键会被直接忽略（与上面
+ * `withReseedSkipChecking` 同一条口径，不按下载器类型建白名单）。
+ */
+export const RESEED_INHERITED_ADVANCE_KEYS = [
+  "sequentialDownload",
+  "firstLastPiecePrio",
+  "sequential_download",
+  "prioritize_first_last_pieces",
+] as const;
+
+/**
+ * 下载器设置里勾了「顺序下载 / 先下载首尾」的话，辅种推送也带上这两组开关
+ * （用户 2026-12-27：「辅种任务推送的时候，能自动勾选『按顺序下载』和『首先下载首尾』吗？」）。
+ *
+ * **只继承这几颗，不整包继承下载器的 `advanceAddTorrentOptions`**：
+ * - `skip_checking` 归上面那档管 —— 基准那条不许跳过校验（见 `skipCheckingFor`）；
+ *   整包继承会把下载器级勾选漏给基准，把「还没下完」的种子当成 100% 挂上；
+ * - `autoTMM` 会把辅种算好的 `savePath`（数据实际所在目录，见 `reseedTargetDir.ts`）顶掉；
+ * - 其余（Deluge 的 `seed_mode` / `auto_managed` / `super_seeding` 等）在辅种里没有对应语义。
+ *
+ * 任务自己记过的 `advanceAddTorrentOptions` 优先于下载器级（目前那里只写辅种目录的
+ * `contentLayout`，但以后有逐任务开关时不该被下载器设置盖掉）。
+ * 下载器一个都没勾时原样返回 `options`，不凭空多出一个空对象。
+ */
+export function withReseedDownloaderSwitches(
+  options: CAddTorrentOptions,
+  downloaderAdvance?: Record<string, unknown>,
+): CAddTorrentOptions {
+  const inherited: Record<string, unknown> = {};
+  for (const key of RESEED_INHERITED_ADVANCE_KEYS) {
+    if (downloaderAdvance?.[key] === true) inherited[key] = true;
+  }
+  if (Object.keys(inherited).length === 0) return options;
+  return {
+    ...options,
+    advanceAddTorrentOptions: {
+      ...inherited,
+      ...(options.advanceAddTorrentOptions ?? {}),
+    },
+  };
+}
+
+/**
  * 这一条到底该不该跳过校验（用户 2026-10-09：「点击发送基准种子的时候就别跳过校验了啊，
  * 都是基准种子了，那说明还没下嘛」）。
  *

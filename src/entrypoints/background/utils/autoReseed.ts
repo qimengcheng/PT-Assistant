@@ -204,7 +204,9 @@ async function sendOne(task: IKeepUploadTask, item: IKeepUploadTaskItem, downloa
     task,
     item,
     baseEntry: task.baseLocal ? null : task.items[0] ?? null,
-    downloader: downloader as { feature?: { DefaultAutoStart?: boolean } } | undefined,
+    // 下载器那一份配置：`feature.DefaultAutoStart` 与 `advanceAddTorrentOptions` 里的
+    // 「顺序下载 / 先下载首尾」开关都要带给 `buildReseedAddTorrentOptions`
+    downloader: downloader as Parameters<typeof buildReseedAddTorrentOptions>[0]["downloader"],
     siteName,
   });
   const result = await sendMessage("downloadTorrent", {

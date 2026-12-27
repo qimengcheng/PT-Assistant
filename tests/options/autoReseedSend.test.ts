@@ -175,3 +175,113 @@ describe("buildReseedAddTorrentOptions：默认标签 = 这一条所属站点的
     expect(build(task()).advanceAddTorrentOptions?.skip_checking).toBe(true);
   });
 });
+
+/**
+ * 辅种推送继承下载器设置里的「顺序下载 / 先下载首尾」两颗开关
+ * （用户 2026-12-27：「辅种任务推送的时候，能自动勾选『按顺序下载』和『首先下载首尾』吗？」）。
+ */
+describe("buildReseedAddTorrentOptions：继承下载器的顺序下载 / 先下载首尾开关", () => {
+  const task = (over: Partial<IKeepUploadTask> = {}): IKeepUploadTask => ({
+    id: "t1",
+    time: 1_700_000_000_000,
+    title: "玩具总动员4 2019 2160p",
+    size: 8_000_000_000,
+    downloadOptions: { downloaderId: "d1" },
+    items: [
+      {
+        site: "ptzone",
+        title: "玩具总动员4 2019 2160p",
+        link: "https://ptzone.invalid/detail/101",
+        url: "https://ptzone.invalid/download/101",
+        size: 8_000_000_000,
+      },
+    ],
+    ...over,
+  });
+
+  type TDownloader = NonNullable<Parameters<typeof buildReseedAddTorrentOptions>[0]["downloader"]>;
+
+  /** 按基准条目来拼选项：`baseEntry === item` 即「真要下全量」的那条 */
+  const build = (
+    t: IKeepUploadTask,
+    downloader: TDownloader | undefined,
+    opts: { isBase?: boolean } = {},
+  ) =>
+    buildReseedAddTorrentOptions({
+      task: t,
+      item: t.items[0]!,
+      baseEntry: opts.isBase ? t.items[0]! : null,
+      downloader,
+      siteName: "PT Zone",
+    });
+
+  it("qBittorrent 下载器勾了两颗开关：基准与副本都带上", () => {
+    const downloader: TDownloader = {
+      advanceAddTorrentOptions: { sequentialDownload: true, firstLastPiecePrio: true },
+    };
+    for (const isBase of [true, false]) {
+      const advance = build(task(), downloader, { isBase }).advanceAddTorrentOptions;
+      expect(advance?.sequentialDownload).toBe(true);
+      expect(advance?.firstLastPiecePrio).toBe(true);
+    }
+  });
+
+  it("Deluge 下载器勾了两颗开关（键名不同）：同样带上", () => {
+    const downloader: TDownloader = {
+      advanceAddTorrentOptions: { sequential_download: true, prioritize_first_last_pieces: true },
+    };
+    const advance = build(task(), downloader, { isBase: true }).advanceAddTorrentOptions;
+    expect(advance?.sequential_download).toBe(true);
+    expect(advance?.prioritize_first_last_pieces).toBe(true);
+  });
+
+  it("没勾 / 没配置下载器时不带这两个键（基准那条连空对象都不多出来）", () => {
+    const off: TDownloader = {
+      advanceAddTorrentOptions: { sequentialDownload: false, firstLastPiecePrio: false },
+    };
+    for (const downloader of [undefined, {} as TDownloader, off, { advanceAddTorrentOptions: {} } as TDownloader]) {
+      const options = build(task(), downloader, { isBase: true });
+      expect(options.advanceAddTorrentOptions?.sequentialDownload).toBeUndefined();
+      expect(options.advanceAddTorrentOptions?.firstLastPiecePrio).toBeUndefined();
+      expect(options.advanceAddTorrentOptions).toBeUndefined();
+    }
+  });
+
+  it("只继承这几颗开关：下载器级 skip_checking / autoTMM 不漏给辅种（基准仍不跳过校验）", () => {
+    const downloader: TDownloader = {
+      advanceAddTorrentOptions: {
+        skip_checking: true,
+        autoTMM: true,
+        sequentialDownload: true,
+        firstLastPiecePrio: true,
+      },
+    };
+    const base = build(task(), downloader, { isBase: true }).advanceAddTorrentOptions;
+    expect(base?.skip_checking).toBeUndefined();
+    expect(base?.autoTMM).toBeUndefined();
+    expect(base?.sequentialDownload).toBe(true);
+
+    const copy = build(task(), downloader).advanceAddTorrentOptions;
+    expect(copy?.skip_checking).toBe(true);
+    expect(copy?.autoTMM).toBeUndefined();
+    expect(copy?.sequentialDownload).toBe(true);
+  });
+
+  it("任务自己记过的高级选项优先于下载器级，并且不被继承过程冲掉", () => {
+    const t = task({
+      downloadOptions: {
+        downloaderId: "d1",
+        addTorrentOptions: {
+          advanceAddTorrentOptions: { contentLayout: "NoSubfolder", sequentialDownload: false },
+        },
+      },
+    });
+    const downloader: TDownloader = {
+      advanceAddTorrentOptions: { sequentialDownload: true, firstLastPiecePrio: true },
+    };
+    const advance = build(t, downloader, { isBase: true }).advanceAddTorrentOptions;
+    expect(advance?.contentLayout).toBe("NoSubfolder");
+    expect(advance?.sequentialDownload).toBe(false);
+    expect(advance?.firstLastPiecePrio).toBe(true);
+  });
+});

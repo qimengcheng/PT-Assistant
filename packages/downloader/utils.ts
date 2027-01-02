@@ -1,5 +1,5 @@
 import { Buffer } from "buffer";
-import type { AxiosRequestConfig } from "axios";
+import type { AxiosRequestConfig, AxiosResponse } from "axios";
 import parseTorrent, { type Instance as TorrentInstance, type ParsedFile } from "parse-torrent";
 import isValidFilename from "valid-filename";
 
@@ -103,14 +103,26 @@ export function extractMagnetHash(magnetUri: string): string | null {
 }
 
 export async function getRemoteTorrentFile(options: AxiosRequestConfig = {}): Promise<ParsedTorrent> {
-  const req = await axios.request({
-    // ⚠️ 必须给默认超时：站点不可达时既不 resolve 也不 reject，
-    // 「添加到下载器」的整个流程就永久卡住（界面上 loading 不消失）。
-    // 放在 ...options 之前，调用方显式传了 timeout 时以它的为准。
-    timeout: 30 * 1e3,
-    ...options,
-    responseType: "arraybuffer", // 统一以 ArrayBuffer 形式获取，方便后面转化
-  });
+  /**
+   * 从站点取 `.torrent` 这一步单独标一句「从站点获取种子文件失败」：
+   * 它和「交给下载器被拒」都会以异常走到 `downloadTorrentToRemote` 的同一个 catch，
+   * 不标的话日志里只剩一句 `timeout of 30000ms exceeded`，看不出卡在站点还是下载器
+   * （2027-01-02 排查换基准失败时就是这样怀疑到 qBittorrent 升级上的）。
+   */
+  let req: AxiosResponse;
+  try {
+    req = await axios.request({
+      // ⚠️ 必须给默认超时：站点不可达时既不 resolve 也不 reject，
+      // 「添加到下载器」的整个流程就永久卡住（界面上 loading 不消失）。
+      // 放在 ...options 之前，调用方显式传了 timeout 时以它的为准。
+      timeout: 30 * 1e3,
+      ...options,
+      responseType: "arraybuffer", // 统一以 ArrayBuffer 形式获取，方便后面转化
+    });
+  } catch (e) {
+    const raw = e instanceof Error ? e.message : String(e);
+    throw new Error(`从站点获取种子文件失败：${raw}`);
+  }
 
   /**
    * 如果服务器设置了 content-type 响应头，
@@ -118,7 +130,7 @@ export async function getRemoteTorrentFile(options: AxiosRequestConfig = {}): Pr
    * 则我们认为非正常的种子：
    */
   if (req.headers["content-type"] && !/octet-stream|x-bittorrent/gi.test(<string>req.headers["content-type"])) {
-    throw new Error("Invalid Torrent From Server");
+    throw new Error(`从站点获取种子文件失败：返回的内容不是种子（content-type: ${req.headers["content-type"]}）`);
   }
 
   // 将获取到的 ArrayBuffer 转成 Buffer

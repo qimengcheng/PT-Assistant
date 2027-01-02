@@ -16,9 +16,10 @@
  * 不整条写回，理由写在那处注释里）。这里补上另一侧：**页面无事要写 autoState，就别带覆盖它**。
  */
 
-/** 只需要 `autoState` 这一块结构，所以写成泛型 —— 也让这个模块在 Node 里直接可测（不 import 任何东西）。 */
+/** 只需要 `autoState` / `pendingOldBase` 这两块结构 —— 写成泛型也让这个模块在 Node 里直接可测 */
 export interface IAutoStateBearing {
   autoState?: unknown;
+  pendingOldBase?: unknown;
 }
 
 /**
@@ -27,7 +28,13 @@ export interface IAutoStateBearing {
  *
  * 为什么不是反过来（带 autoState 就整块保留带来的）：带来的那份可能更旧，
  * 而后台是唯一写者 —— 让更旧的一份盖掉更新的一份，就是这个 bug 的形状。
+ *
+ * `pendingOldBase` 同理由后台一侧独占（设置页只通过专门的 patch 消息写它）：
+ * 存储里有没有都**以存储为准**（清掉之后不能让页面手里那份旧快照又把它带回来）。
  */
 export function mergeTaskPreservingAutoState<T extends IAutoStateBearing>(stored: T, incoming: T): T {
-  return { ...incoming, autoState: stored.autoState ?? incoming.autoState };
+  const merged = { ...incoming, autoState: stored.autoState ?? incoming.autoState };
+  if (stored.pendingOldBase !== undefined) merged.pendingOldBase = stored.pendingOldBase;
+  else delete merged.pendingOldBase;
+  return merged;
 }

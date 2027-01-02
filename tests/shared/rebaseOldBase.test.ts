@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { readFileSync } from "node:fs";
 
-import { decideOldBaseRemoval } from "@/shared/rebaseOldBase.ts";
+import { decideOldBaseRemoval, planPendingOldBaseRemoval } from "@/shared/rebaseOldBase.ts";
 
 type Input = Parameters<typeof decideOldBaseRemoval<string>>[0];
 
@@ -129,19 +129,24 @@ describe("辅种任务页的模板与调用顺序", () => {
     expect(body![0]).not.toMatch(/removeData:\s*true/);
   });
 
-  it("换基准那一趟的先后：先存顺序 → 再发送 → 发成功才删原基准", () => {
+  it("换基准那一趟的先后：先发送 → 发成功才存顺序 → 才删原基准；没发出去就退回顺序、存储根本没写", () => {
     const body = /async function setAsBaseTorrent[\s\S]*?\n\}/.exec(sfc);
     expect(body, "找不到 setAsBaseTorrent 本体").toBeTruthy();
     const at = (s: string) => body![0].indexOf(s);
-    expect(at("updateKeepUploadTask")).toBeGreaterThan(-1);
-    expect(at("const sent = await sendTorrentsToDownloader")).toBeGreaterThan(at("updateKeepUploadTask"));
-    expect(at("await dropOldBase")).toBeGreaterThan(at("const sent = await sendTorrentsToDownloader"));
-    // 「没发出去就不许删」是这条链上唯一那道闸，被拆掉就会留下「既没新的也没旧的」。
+    const sent = at("const sent = await sendTorrentsToDownloader");
+    expect(sent).toBeGreaterThan(-1);
+    expect(at("updateKeepUploadTask")).toBeGreaterThan(sent);
+    expect(at("await dropOldBase")).toBeGreaterThan(at("updateKeepUploadTask"));
+    // 「没发出去就不许删、也不许写存储」是这条链上唯一那道闸，被拆掉就会留下「既没新的也没旧的」，
+    // 且存储里新条占着第一位让按钮没法重试（v0.139.3 之前的事故）。
     // ⚠️ 这里必须先验 it 存在再用位置比：`indexOf` 找不到时是 -1，而 -1 小于任何位置，
     // 只写「排在 dropOldBase 之前」的话，把整道 `if (!sent)` 删掉反而是绿的（反证第一次就全绿，抓到的正是这条）。
     const gate = /if \(!sent\) \{([\s\S]*?)\n {2}\}/.exec(body![0]);
     expect(gate, "找不到「没发出去就不许删」那道闸").toBeTruthy();
     expect(gate![0]).toContain("return;");
+    expect(gate![0]).toContain("task.items.splice(0, 1)");
+    expect(gate![0]).toContain("task.items.splice(itemIndex, 0, item)");
+    expect(at("if (!sent)")).toBeLessThan(at("updateKeepUploadTask"));
     expect(at("if (!sent)")).toBeLessThan(at("await dropOldBase"));
   });
 
@@ -191,4 +196,52 @@ describe("每一档结论都说得出一句人话", () => {
       }
     });
   }
+});
+
+/**
+ * 后台替「换基准待删旧基准」收尾那一层判据（v0.139.3）。
+ * 同样的不对称：漏删只是多留一条任务记录；误删是把还在用的种子停了，所以该等的一律 wait。
+ */
+describe("换基准待删旧基准：后台什么时候动手", () => {
+  type TInput = Parameters<typeof planPendingOldBaseRemoval<string>>[0];
+  const pendingBase: TInput = {
+    pendingHash: "aa",
+    newHash: "bb",
+    newBasePresent: true,
+    newBaseHealthy: true,
+    reachable: true,
+    sameInTask: 0,
+    sameInOtherTasks: 0,
+    downloaderEntries: [
+      { hash: "aa", id: "id-aa" },
+      { hash: "bb", id: "id-bb" },
+    ],
+  };
+  const plan = (over: Partial<TInput> = {}) => planPendingOldBaseRemoval<string>({ ...pendingBase, ...over });
+
+  it("新基准确认在下载器里且状态正常、旧基准也在 → 删，并交回下载器的 id", () => {
+    expect(plan()).toEqual({ kind: "remove", id: "id-aa" });
+  });
+
+  it("下载器连不上 → 等下一轮（不许把列表没拿到读成旧基准不在了）", () => {
+    expect(plan({ reachable: false })).toEqual({ kind: "wait", reason: "unreachable" });
+    expect(plan({ downloaderEntries: null })).toEqual({ kind: "wait", reason: "unreachable" });
+  });
+
+  it("新基准还没进下载器 / 状态异常（可能只是还没刷进列表缓存）→ 等，不先删旧的", () => {
+    expect(plan({ newBasePresent: false })).toEqual({ kind: "wait", reason: "newBaseNotReady" });
+    expect(plan({ newBaseHealthy: false })).toEqual({ kind: "wait", reason: "newBaseNotReady" });
+  });
+
+  it("旧基准已经不在下载器里 / 被共用 / 新旧同一条 → 不用再删了，清待办并说得出原因", () => {
+    expect(plan({ downloaderEntries: [{ hash: "bb", id: "id-bb" }] })).toEqual({ kind: "clear", reason: "notFound" });
+    expect(plan({ sameInTask: 1 })).toEqual({ kind: "clear", reason: "shared" });
+    expect(plan({ sameInOtherTasks: 2 })).toEqual({ kind: "clear", reason: "shared" });
+    expect(plan({ newHash: "aa" })).toEqual({ kind: "clear", reason: "sameAsNew" });
+    expect(plan({ pendingHash: "" })).toEqual({ kind: "clear", reason: "noHash" });
+  });
+
+  it("「新基准没就绪」排在「旧基准该不该删」之前 —— 新的是坏的就不许先把旧的清掉", () => {
+    expect(plan({ newBasePresent: false, sameInTask: 1 })).toEqual({ kind: "wait", reason: "newBaseNotReady" });
+  });
 });

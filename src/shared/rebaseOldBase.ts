@@ -51,3 +51,53 @@ export function decideOldBaseRemoval<TId>(input: IOldBaseRemovalInput<TId>): TOl
   if (!hit) return { outcome: "notFound" };
   return { outcome: "removed", id: hit.id };
 }
+
+/** 后台替「换基准待删旧基准」重试删除时，失败到这个次数就放弃（否则每分钟撞一次） */
+export const PENDING_OLD_BASE_MAX_TRIES = 3;
+
+/**
+ * 后台那一轮对「换基准欠下的旧基准待办」该做什么。
+ *
+ * 顺序与理由：
+ * 1. **新基准得先确认站在下载器里且不是故障状态**（没有报错、文件没缺）。旧基准的删除是
+ *    不可逆的那一半，新的还没接上就清掉旧的，一旦新基准是坏的（missingFiles / error），
+ *    这一批就两条都不在了 —— 与换基准本身「发成功才删」同一个理由；
+ * 2. 能删就删（判据仍是 `decideOldBaseRemoval`，原样复用：共用 / 同一条 / 没记 hash
+ *    一律不删）；
+ * 3. 其余各档都能给出结论 —— 要么删掉，要么**永远不用删**（已经不在下载器里了、被别人共用、
+ *    新旧同一条），于是待办就地清掉。只有「下载器连不上 / 新基准还没露面」才是等下一轮。
+ */
+export type TPendingOldBaseAction<TId> =
+  | { kind: "wait"; reason: "unreachable" | "newBaseNotReady" }
+  | { kind: "clear"; reason: TOldBaseHoldReason }
+  | { kind: "remove"; id: TId };
+
+export function planPendingOldBaseRemoval<TId>(input: {
+  /** 待删的旧基准 hash（待办里那个） */
+  pendingHash?: string;
+  /** 现在的新基准 hash（`items[0]` 或 `baseLocal`） */
+  newHash?: string;
+  /** 新基准此刻在下载器列表里吗（查到了这一条） */
+  newBasePresent: boolean;
+  /** 新基准状态正常吗（不是报错 / 文件缺失） */
+  newBaseHealthy: boolean;
+  /** 这一轮拿到下载器列表了吗 */
+  reachable: boolean;
+  sameInTask: number;
+  sameInOtherTasks: number;
+  downloaderEntries: Array<{ hash?: string; id: TId }> | null;
+}): TPendingOldBaseAction<TId> {
+  if (!input.reachable || input.downloaderEntries === null) return { kind: "wait", reason: "unreachable" };
+  if (!input.newBasePresent || !input.newBaseHealthy) return { kind: "wait", reason: "newBaseNotReady" };
+
+  const decision = decideOldBaseRemoval({
+    oldHash: input.pendingHash,
+    newHash: input.newHash,
+    sameInTask: input.sameInTask,
+    sameInOtherTasks: input.sameInOtherTasks,
+    downloaderEntries: input.downloaderEntries,
+  });
+  if (decision.outcome === "removed") return { kind: "remove", id: decision.id };
+  if (decision.outcome === "unreachable") return { kind: "wait", reason: "unreachable" };
+  return { kind: "clear", reason: decision.outcome };
+}

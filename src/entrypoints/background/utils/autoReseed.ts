@@ -41,6 +41,11 @@ import {
   type IClientCategory,
 } from "@/shared/reseedPath.ts";
 import {
+  PENDING_OLD_BASE_MAX_TRIES,
+  planPendingOldBaseRemoval,
+  type TOldBaseHoldReason,
+} from "@/shared/rebaseOldBase.ts";
+import {
   estimateEtaSec,
   reseedNoticeGroupMessage,
   reseedNoticeTitle,
@@ -326,6 +331,112 @@ async function persistBaseLocalPath(
   await sendMessage("patchKeepUploadTaskBaseLocal", { taskId: task.id, baseLocal: task.baseLocal });
 }
 
+/** 「换基准欠下的旧基准待删」各终态原因的中文说法（只进日志，给排查的人看） */
+function oldBaseHoldText(reason: TOldBaseHoldReason): string {
+  switch (reason) {
+    case "noHash":
+      return "旧基准没有记录 infoHash";
+    case "sameAsNew":
+      return "新旧基准是同一条种子";
+    case "shared":
+      return "这条种子还被本任务其它条目或别的任务挂着";
+    case "unreachable":
+      return "下载器连不上";
+    case "notFound":
+      return "下载器里已经没有这一条";
+  }
+}
+
+/**
+ * 换基准时欠下的「删掉旧基准在下载器里的任务记录」待办 —— 这一轮能不能收尾。
+ *
+ * 待办由设置页「设为基准」在没删成时写下（`pendingOldBase`）；这里等**新基准确认进了下载器
+ * 且状态正常**之后，用同一个判据（`planPendingOldBaseRemoval` → `decideOldBaseRemoval`）
+ * 再试一次删除。永远只删任务记录（`removeData: false`）—— 数据文件是这一批副本共用的。
+ *
+ * 三种结局：
+ * - `wait`：下载器连不上，或新基准还没在列表里 / 状态异常（missingFiles、error）→ 下一轮再看；
+ * - `clear`：不用再删了（已经不在下载器里、被共用、新旧同一条…）→ 清待办并记一句原因；
+ * - `remove`：删；下载器拒绝或报错就累计次数，到 `PENDING_OLD_BASE_MAX_TRIES` 放弃并清掉待办。
+ */
+async function settlePendingOldBase(params: {
+  task: IKeepUploadTask;
+  pendingHash: string;
+  base?: IReseedItemStatus;
+  reachable: boolean;
+  torrents: CTorrent[] | undefined;
+  allTasks: readonly IKeepUploadTask[];
+}): Promise<void> {
+  const { task, pendingHash, base, reachable, torrents, allTasks } = params;
+  const pending = task.pendingOldBase;
+  if (!pending || !pendingHash) return;
+
+  const plan = planPendingOldBaseRemoval({
+    pendingHash,
+    newHash: task.baseLocal?.hash ?? task.items[0]?.hash,
+    newBasePresent: !!base && base.verdict !== "notFound",
+    newBaseHealthy: !!base && base.verdict !== "notFound" && base.verdict !== "wrong",
+    reachable,
+    sameInTask: task.items.filter((item) => String(item.hash ?? "").toLowerCase() === pendingHash).length - 1,
+    sameInOtherTasks: allTasks
+      .filter((other) => other.id !== task.id && other.downloadOptions.downloaderId === task.downloadOptions.downloaderId)
+      .reduce(
+        (n, other) =>
+          n + other.items.filter((item) => String(item.hash ?? "").toLowerCase() === pendingHash).length,
+        0,
+      ),
+    downloaderEntries: torrents ? torrents.map((one) => ({ hash: one.infoHash, id: one.id })) : null,
+  });
+
+  if (plan.kind === "wait") return;
+
+  const clear = async (log: string) => {
+    task.pendingOldBase = undefined;
+    try {
+      await sendMessage("patchKeepUploadTaskPendingOldBase", { taskId: task.id, pendingOldBase: null });
+    } catch {
+      // 清不掉待办：下一轮按同一判据会再走到这里（notFound 那一档不会再删任何东西）
+    }
+    void sendMessage("logger", { msg: log });
+  };
+
+  if (plan.kind === "clear") {
+    await clear(`自动辅种：换基准留下的旧基准不用再删 [${task.title}]（${oldBaseHoldText(plan.reason)}）`);
+    return;
+  }
+
+  try {
+    const ok = await sendMessage("deleteClientTorrent", {
+      downloaderId: task.downloadOptions.downloaderId,
+      id: plan.id,
+      removeData: false,
+    });
+    if (ok) {
+      await clear(
+        `自动辅种：已把换下来的旧基准从下载器移除（只删任务记录，数据文件保留） [${task.title}]` +
+          (pending.title ? ` ← ${pending.title}` : ""),
+      );
+      return;
+    }
+  } catch {
+    // 与「下载器拒绝」同一档：下一轮再试，到上限放弃
+  }
+
+  const tries = (pending.tries ?? 0) + 1;
+  if (tries >= PENDING_OLD_BASE_MAX_TRIES) {
+    await clear(`自动辅种：旧基准删除连续失败 ${tries} 次，已放弃 [${task.title}]（请在下载器里手动删除任务记录）`);
+    return;
+  }
+  const next = { ...pending, tries };
+  task.pendingOldBase = next;
+  try {
+    await sendMessage("patchKeepUploadTaskPendingOldBase", { taskId: task.id, pendingOldBase: next });
+  } catch {
+    // 记不下次数：下一轮仍会重试（上限暂时不涨）
+  }
+  void sendMessage("logger", { msg: `自动辅种：旧基准这次没删掉，下一轮再试 [${task.title}]（第 ${tries} 次）` });
+}
+
 async function autoReseedTick() {
   await whenOffscreenReady();
 
@@ -423,6 +534,26 @@ async function autoReseedTick() {
         // 基准已经不在下载器里时不催这一趟：没有任何东西会报回它的新路径，催了也是白读一遍列表。
         if (task.baseLocal?.moveToTaskPath && !task.baseLocal.missingInClient) quickRecheckPending = true;
 
+        /**
+         * 「换基准时旧基准还没删掉」的待办：不管这条任务开没开自动辅种都收尾（它是用户上一次
+         * 手动换基准欠下的事，不是自动辅种自己的动作），并且放在 `autoReseed` 那道闸**前面**。
+         *
+         * `pendingOldHash` 在这一行先记下来：`settlePendingOldBase` 成功后会把 `task.pendingOldBase`
+         * 清掉，而下面这一轮的规划仍要认它 —— 删掉之前那一瞬间查到的状态还是「旧基准在下载器里」，
+         * 不认它就会把刚换下来的旧基准当异常条目去暂停 / 计数。
+         */
+        const pendingOldHash = String(task.pendingOldBase?.hash ?? "").toLowerCase();
+        if (pendingOldHash) {
+          await settlePendingOldBase({
+            task,
+            pendingHash: pendingOldHash,
+            base: probe(baseHash),
+            reachable,
+            torrents,
+            allTasks: tasks,
+          });
+        }
+
         // 没开自动辅种的到这儿就结束：**只看不动手** —— 不发种子、不暂停、不弹通知。
         // 「查」和「动他的种子」是两件事，用户关的是后者，不是前者。
         if (task.autoReseed !== true) continue;
@@ -431,6 +562,21 @@ async function autoReseedTick() {
         /** 除基准外的全部条目（`baseLocal` 那种任务里就是整份 items） */
         const allOthers = task.baseLocal ? task.items : task.items.slice(1);
         const others = allOthers.map((item) => probe(item.hash));
+        /**
+         * 判「异常要暂停 / 要通知」用的那一份：旧基准待删（`pendingOldHash`）还没清时，
+         * 它被当成普通辅种条目查出来多半是 wrong（换了基准后它通常停在下载中 / 已暂停）——
+         * 但那是换基准的中间状态，不是故障：按 pending 看待，不暂停、不计入异常条数。
+         * 存进任务 `verify` 的仍是上面那一份原样结论（界面上那一格如实显示）。
+         */
+        const planOthers = pendingOldHash
+          ? others.map((status, i) =>
+              status &&
+              status.verdict === "wrong" &&
+              String(allOthers[i]?.hash ?? "").toLowerCase() === pendingOldHash
+                ? { ...status, verdict: "pending" as const }
+                : status,
+            )
+          : others;
         const untracked = allOthers.filter((i) => String(i.hash ?? "").trim() === "").length;
         /**
          * 先把「记为已发出、这一轮却查不到、且已超过 5 分钟」的那几条从发送记录里摘掉，
@@ -438,7 +584,7 @@ async function autoReseedTick() {
          * 一次「add 成功但没落地」会让这一条永远挂着「下载器中未找到」，而后台每轮都读到
          * 「这条发过了」。摘完的这份 `stateForPlan` 会一路带下去，所以 `next` 里写的就是它。
          */
-        const pruned = pruneUnlandedOthers({ state: task.autoState ?? {}, items: allOthers, statuses: others, now: Date.now() });
+        const pruned = pruneUnlandedOthers({ state: task.autoState ?? {}, items: allOthers, statuses: planOthers, now: Date.now() });
         const stateForPlan: IKeepUploadTask["autoState"] = { ...(task.autoState ?? {}), othersSent: pruned.sent, othersResent: pruned.resent };
         /**
          * 其中「台账没记上、这一轮在下载器里也查不到」的那几条。
@@ -448,7 +594,7 @@ async function autoReseedTick() {
          * 只看实况 → 刚发出去、还在下载器那份 15 秒列表缓存闸后面的会被当成没发过，原地再发一遍。
          * 逐条记，不再拿「整批发过一次」当闸。
          */
-        const othersToSend = othersStillToSend({ state: stateForPlan, items: allOthers, statuses: others });
+        const othersToSend = othersStillToSend({ state: stateForPlan, items: allOthers, statuses: planOthers });
 
         /**
          * 基准那份数据**此刻**到底在不在任务目录里。
@@ -478,7 +624,7 @@ async function autoReseedTick() {
           // 判「基准长时间没有进展」要的是已下字节，那份只在下载器这一轮的原始条目上有（`base` 那个
           // 结论对象里没有）；认不出基准是哪条时 `baseHash` 是空串 → undefined → 那一档整轮不判
           baseBytes: index.get(baseHash)?.totalDownloaded,
-          others,
+          others: planOthers,
           untracked,
           pathMismatch: !!baseMismatch,
           state: stateForPlan,

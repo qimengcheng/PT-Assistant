@@ -201,6 +201,27 @@ export interface IKeepUploadTaskAutoState {
 }
 
 /**
+ * 换基准时欠下的那件事：把**旧基准**从下载器里删掉（只删任务记录，数据文件留着）。
+ *
+ * 由设置页的「设为基准」在立刻删除没成功时写下，后台自动辅种每分钟那一轮替它收尾：
+ * 等新基准确认进了下载器且状态正常（没报错 / 文件没缺）之后，按同一个判据
+ * （`shared/rebaseOldBase.ts` 的 `decideOldBaseRemoval`）重试删除，删掉（或确认不用再删）
+ * 就把这一项清掉。它存在的时候，后台也不把旧基准当异常条目去暂停 / 计数。
+ *
+ * 没写这一块 = 没有欠账；老任务本来就没有。
+ */
+export interface IKeepUploadTaskPendingOldBase {
+  /** 旧基准那一条的 infoHash（小写） */
+  hash: string;
+  /** 旧基准标题（只给人看：日志里点得出是哪一条） */
+  title?: string;
+  /** 欠下这条待办的时刻 */
+  at: number;
+  /** 后台代删已经失败过几次（到上限就放弃，免得每分钟撞一次） */
+  tries?: number;
+}
+
+/**
  * 最近一次「拿下载器那边的状态和任务对账」的结论，连时刻一起存。
  *
  * 为什么必须落盘（v0.68.1）：这一份原先只存在页面组件的一个 `ref` 里，换一页 / 重加载设置页就没了，
@@ -240,6 +261,8 @@ export interface IKeepUploadTask {
   autoReseed?: boolean;
   /** 自动辅种走到哪一步了，见 `IKeepUploadTaskAutoState` */
   autoState?: IKeepUploadTaskAutoState;
+  /** 「换基准时旧基准还没删掉」的待办（后台下一轮替它收尾），见 `IKeepUploadTaskPendingOldBase` */
+  pendingOldBase?: IKeepUploadTaskPendingOldBase;
   /** 最近一次对账查到的结论，见 `IKeepUploadTaskVerify`。没查过就没这一项，界面上写「未回查」 */
   verify?: IKeepUploadTaskVerify;
 }

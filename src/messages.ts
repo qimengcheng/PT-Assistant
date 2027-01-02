@@ -61,6 +61,7 @@ import type {
   IKeepUploadTask,
   IKeepUploadTaskAutoState,
   IKeepUploadTaskLocalBase,
+  IKeepUploadTaskPendingOldBase,
   IKeepUploadTaskVerify,
   TKeepUploadTaskKey,
   TSearchSnapshotKey,
@@ -423,6 +424,15 @@ export interface ProtocolMap {
    * 建任务时的快照上。同上面两条：不拿整条任务写回，任务不在了也不凭空造一条。
    */
   patchKeepUploadTaskBaseLocal(data: { taskId: TKeepUploadTaskKey; baseLocal: IKeepUploadTaskLocalBase }): void;
+  /**
+   * 只写 / 清掉任务里 `pendingOldBase` 那一块（换基准时旧基准没删掉的待办）。
+   * 页面在「设为基准」没删成时写，后台下一轮替它删掉（或确认不用删）后传 `null` 清掉。
+   * 同样不整条写回：整条写回会把这一分钟里后台的进度或用户别的改动盖掉。
+   */
+  patchKeepUploadTaskPendingOldBase(data: {
+    taskId: TKeepUploadTaskKey;
+    pendingOldBase: IKeepUploadTaskPendingOldBase | null;
+  }): void;
   deleteKeepUploadTask(taskId: TKeepUploadTaskKey): void;
   clearKeepUploadTasks(): void;
 

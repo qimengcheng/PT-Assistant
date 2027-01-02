@@ -612,13 +612,19 @@ async function downloadTorrentToRemote(
         logger({ msg: "已成功把种子加入下载器", data: loggerData });
         downloadStatus = "completed";
       } else {
+        loggerData.error = getErrorMessage(addTorrentResult?.message || "Downloader rejected the torrent");
         logger({ msg: "把种子加入下载器失败", data: loggerData });
         errorMessage = getErrorMessage(addTorrentResult?.message || "Downloader rejected the torrent");
       }
       patchDownloadHistory(downloadId, { addTorrentResult }).catch(); // 存储添加种子结果，方便后续调试
     } catch (e) {
+      // 把真正捕获到的错误也写进日志详情：原先只记了「把种子交给下载器」那份入参，
+      // 报错那一条的详情里看不到原因（用户 2027-01-02 只能看到一个笼统的「报错」）。
+      // 站点取种失败已在 `getRemoteTorrentFile` 里标了「从站点获取种子文件失败：」前缀。
+      const errorText = getErrorMessage(e);
+      loggerData.error = errorText;
       logger({ msg: "把种子加入下载器时报错", data: loggerData });
-      errorMessage = getErrorMessage(e);
+      errorMessage = errorText;
     }
   } else {
     errorMessage = `Downloader is missing or disabled: ${downloaderId}`;

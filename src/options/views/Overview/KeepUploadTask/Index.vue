@@ -1187,45 +1187,75 @@ async function sendTorrentsToDownloader(
  * 设为基准种子 = 换下载源，一次做完（用户 2026-10-20：「替换基准后自动把原基准任务从下载器删除
  * 并自动发送新基准，把原来设为基准并发送的按钮删掉，因为设为基准后就会自动发送」）。
  *
- * 顺序是**先挪 → 再发 → 发成功才删**：
- * - 必须先挪：发送那一步按 `task.items[0]` 认「哪一条是要下全量的基准」（见
- *   `sendTorrentsToDownloader` 里的 `baseEntry`），不先重排就会把新的那条当辅种副本跳过校验发出去；
- * - 必须发成功才删：删是不可逆的那一半。新的还没接上就清掉旧的，一旦发送失败（目录不一致那道闸、
- *   下载器连不上）这一批就没有基准在下了 —— 与这颗键原先那颗合并键「先发成功后才挪基准」同一个理由。
+ * 顺序是**先在内存里挪 → 再发 → 发成功才落盘并删旧基准**（v0.139.3 起）：
+ * - 挪到第一位只为发送那一步认基准（`sendTorrentsToDownloader` 按 `task.items[0]` 判哪一条要下全量）；
+ * - **发送前不写存储**：上次先落盘、发送却超时失败，存储里新条已经占着第一位，再点按钮直接
+ *   因「已在第一位」提前返回没法重试，而这一分钟里后台自动辅种也把它当新基准发了出去；
+ * - 发送失败原地把顺序退回（存储压根没动），按钮可以立刻重试，后台看到的也一直是旧基准；
+ * - 发送成功才写存储，再删旧基准（删是不可逆的那一半）；删不掉就记一条待办交给后台下一轮收尾
+ *   （`markPendingOldBase`，后台在 `entrypoints/background/utils/autoReseed.ts` 里执行）。
  */
 async function setAsBaseTorrent(task: IKeepUploadTask, itemIndex: number) {
-  if (itemIndex === 0) {
+  if (itemIndex === 0 || sending.value[task.id]) {
     return;
   }
 
-  // 将选中的种子移动到第一位
+  // 将选中的种子移动到第一位（内存里先挪，供下面那次发送认基准）
   const item = task.items.splice(itemIndex, 1)[0];
-  // splice 之后 items[0] 正是被换下去的那一条 —— 它就是「原基准」
+  // splice 之后 items[0] 正是被换下去的那一条 —— 它就是「原基准」，留作发成功后要删的那条
   const oldBase = task.items[0];
   task.items.unshift(item);
 
-  // 更新任务存储
-  try {
-    await sendMessage("updateKeepUploadTask", task);
-  } catch (e) {
-    // ⚠️ 乐观更新失败没有回滚：列表里基准已经挪了（界面上是新的顺序），
-    // 而存储里还是旧顺序。用户下次进页面看到的是旧基准，
-    // 而「发送并换为基准」「自动回查」这一路又是按新顺序算的 ——
-    // 两边对不上。失败就把顺序挪回去，并明确说这次没改成。
-    task.items.splice(0, 1);
-    task.items.splice(itemIndex, 0, item);
-    runtimeStore.showSnakebar(t("KeepUploadTask.setBaseError"), { color: "error" });
-    console.error("[KeepUploadTask] 换基准失败，顺序已回退", e);
-    return;
-  }
-
   const sent = await sendTorrentsToDownloader(task, [item], "base");
   if (!sent) {
-    // 发送那一步自己已经报过原因了，这里只补一句「所以旧的没动」，别让他以为旧的那条也没了
+    // 发送那一步自己已经报过原因了。顺序退回原样：存储一直没动过，界面也不能停在「新条已占第一位」
+    task.items.splice(0, 1);
+    task.items.splice(itemIndex, 0, item);
     runtimeStore.showSnakebar(t("KeepUploadTask.rebase.sendFailed"), { color: "warning" });
     return;
   }
+
+  // 更新任务存储：新基准已经真的发出去了，这时候才把顺序落盘（后台自动辅种读的就是这份）
+  try {
+    await sendMessage("updateKeepUploadTask", task);
+  } catch (e) {
+    task.items.splice(0, 1);
+    task.items.splice(itemIndex, 0, item);
+    runtimeStore.showSnakebar(t("KeepUploadTask.setBaseError"), { color: "error" });
+    console.error("[KeepUploadTask] 新基准已发送，但切换顺序保存失败，顺序已回退", e);
+    return;
+  }
+
   await dropOldBase(task, oldBase);
+}
+
+/**
+ * 记下「旧基准还没从下载器删掉」的待办，交给后台自动辅种下一轮收尾。
+ * 只通过专门的 patch 消息写（整条任务写回会把后台的进度盖掉或复活已清的待办）。
+ */
+async function markPendingOldBase(task: IKeepUploadTask, oldBase: IKeepUploadTaskItem | undefined) {
+  const hash = String(oldBase?.hash ?? "").trim().toLowerCase();
+  if (!hash) return;
+  const pendingOldBase = { hash, title: oldBase?.title, at: Date.now() };
+  try {
+    await sendMessage("patchKeepUploadTaskPendingOldBase", { taskId: task.id, pendingOldBase });
+    task.pendingOldBase = pendingOldBase;
+  } catch {
+    // 记不下只影响后台代删，不影响这次换基准
+  }
+}
+
+/** 已经删掉（或确认不用删）就把待办清掉；`hash` 给了就只清那一条，不误清后来换出的新待办 */
+async function clearPendingOldBase(task: IKeepUploadTask, hash?: string) {
+  const pending = task.pendingOldBase;
+  if (!pending) return;
+  if (hash && String(pending.hash).toLowerCase() !== hash.toLowerCase()) return;
+  try {
+    await sendMessage("patchKeepUploadTaskPendingOldBase", { taskId: task.id, pendingOldBase: null });
+  } catch {
+    // 清待办失败：后台下一轮按同一判据（旧基准已不在列表里 → notFound）会自己清掉
+  }
+  task.pendingOldBase = undefined;
 }
 
 /**
@@ -1234,6 +1264,9 @@ async function setAsBaseTorrent(task: IKeepUploadTask, itemIndex: number) {
  * `removeData: false` 是这一整段里最要紧的一个参数：这一批所有副本挂的就是那一份数据，
  * 连文件一起删等于把已经辅好的那些站一并停掉。判据本体在 `shared/rebaseOldBase.ts`
  * （那一份能直接跑断言），这里只负责把输入摊出来。
+ *
+ * 连不上下载器 / 下载器拒绝 / 删除报错 是**暂时性**失败：记一条待办，后台下一轮等新基准
+ * 确认进下载器后重试（除非期间旧基准被别处删了 / 与别人共用这类终态）。
  */
 async function dropOldBase(task: IKeepUploadTask, oldBase: IKeepUploadTaskItem | undefined) {
   const oldHash = String(oldBase?.hash ?? "").toLowerCase();
@@ -1257,6 +1290,13 @@ async function dropOldBase(task: IKeepUploadTask, oldBase: IKeepUploadTaskItem |
   });
 
   if (result.outcome !== "removed") {
+    // 只有「下载器连不上」会自己好转；其余四档是终态（没记 hash / 新旧同一条 / 被别的条目共用 /
+    // 下载器里已经没有这一条），不记待办，免得后台每分钟去碰一条本来就不该删的
+    if (result.outcome === "unreachable") {
+      await markPendingOldBase(task, oldBase);
+    } else {
+      await clearPendingOldBase(task, oldHash);
+    }
     runtimeStore.showSnakebar(t("KeepUploadTask.rebase.kept", { reason: t(`KeepUploadTask.rebase.keep.${result.outcome}`) }), {
       color: "warning",
     });
@@ -1269,13 +1309,17 @@ async function dropOldBase(task: IKeepUploadTask, oldBase: IKeepUploadTaskItem |
       id: result.id,
       removeData: false,
     });
-    runtimeStore.showSnakebar(
-      ok
-        ? t("KeepUploadTask.rebase.removed")
-        : t("KeepUploadTask.rebase.failed", { reason: t("KeepUploadTask.rebase.refused") }),
-      { color: ok ? "success" : "error" },
-    );
+    if (ok) {
+      await clearPendingOldBase(task, oldHash);
+      runtimeStore.showSnakebar(t("KeepUploadTask.rebase.removed"), { color: "success" });
+    } else {
+      await markPendingOldBase(task, oldBase);
+      runtimeStore.showSnakebar(t("KeepUploadTask.rebase.failed", { reason: t("KeepUploadTask.rebase.refused") }), {
+        color: "error",
+      });
+    }
   } catch (e) {
+    await markPendingOldBase(task, oldBase);
     runtimeStore.showSnakebar(
       t("KeepUploadTask.rebase.failed", { reason: e instanceof Error ? e.message : String(e) }),
       { color: "error" },

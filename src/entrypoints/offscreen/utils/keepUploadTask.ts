@@ -134,6 +134,21 @@ onMessage("patchKeepUploadTaskBaseLocal", async ({ data }) => {
 });
 
 /**
+ * 只写 / 清掉 `pendingOldBase`（换基准时旧基准还没删掉的待办）。
+ * 传 `null` = 清掉；这一项归后台那一轮收尾，整条写回不碰它（见 `mergeTaskPreservingAutoState`）。
+ */
+onMessage("patchKeepUploadTaskPendingOldBase", async ({ data }) => {
+  const { taskId, pendingOldBase } = data;
+  await enqueue(async () => {
+    const tasks = (await extStore.getItem(STORAGE_KEY)) as TKeepUploadTaskStorageSchema | null;
+    if (!tasks || !tasks[taskId]) return;
+    if (pendingOldBase) tasks[taskId].pendingOldBase = pendingOldBase;
+    else delete tasks[taskId].pendingOldBase;
+    await extStore.setItem(STORAGE_KEY, tasks);
+  });
+});
+
+/**
  * 删除辅种任务
  */
 export function deleteKeepUploadTask(taskId: TKeepUploadTaskKey): Promise<void> {

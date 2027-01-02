@@ -49,34 +49,30 @@ export const RESEED_INHERITED_ADVANCE_KEYS = [
 ] as const;
 
 /**
- * 下载器设置里勾了「顺序下载 / 先下载首尾」的话，辅种推送也带上这两组开关
- * （用户 2026-12-27：「辅种任务推送的时候，能自动勾选『按顺序下载』和『首先下载首尾』吗？」）。
+ * 辅种推送时默认勾上「按顺序下载 / 先下载首尾文件块」。
  *
- * **只继承这几颗，不整包继承下载器的 `advanceAddTorrentOptions`**：
- * - `skip_checking` 归上面那档管 —— 基准那条不许跳过校验（见 `skipCheckingFor`）；
- *   整包继承会把下载器级勾选漏给基准，把「还没下完」的种子当成 100% 挂上；
+ * 用户 2026-12-27 的要求是「辅种任务推送的时候，能自动勾选『按顺序下载』和『首先下载首尾』吗？」；
+ * 2027-01-02 他发现推送过去的种子那两项还是没勾 —— 上一版做成了「跟着下载器设置走」，而下载器设置里
+ * 这两颗开关默认是关的，没人去勾就永远带不出去。所以这里改成**默认就是开**：每次辅种推送都带上，
+ * 不依赖下载器设置里勾没勾。
+ *
+ * 仍然只动这几颗，不整包继承下载器的 `advanceAddTorrentOptions`：
+ * - `skip_checking` 归下面那档管 —— 基准那条不许跳过校验（见 `skipCheckingFor`）；
  * - `autoTMM` 会把辅种算好的 `savePath`（数据实际所在目录，见 `reseedTargetDir.ts`）顶掉；
  * - 其余（Deluge 的 `seed_mode` / `auto_managed` / `super_seeding` 等）在辅种里没有对应语义。
  *
- * 任务自己记过的 `advanceAddTorrentOptions` 优先于下载器级（目前那里只写辅种目录的
- * `contentLayout`，但以后有逐任务开关时不该被下载器设置盖掉）。
- * 下载器一个都没勾时原样返回 `options`，不凭空多出一个空对象。
+ * 任务自己记过的 `advanceAddTorrentOptions` 里的其它键（如 `contentLayout`）原样保留；
+ * 这几个顺序开关则**一律置为开** —— 用户 2027-01-02 明确要的是推送时就默认勾上，
+ * 不该被任何一份旧配置里的 false 盖回去。
  */
-export function withReseedDownloaderSwitches(
-  options: CAddTorrentOptions,
-  downloaderAdvance?: Record<string, unknown>,
-): CAddTorrentOptions {
-  const inherited: Record<string, unknown> = {};
+export function withReseedOrderSwitches(options: CAddTorrentOptions): CAddTorrentOptions {
+  const next: Record<string, unknown> = { ...(options.advanceAddTorrentOptions ?? {}) };
   for (const key of RESEED_INHERITED_ADVANCE_KEYS) {
-    if (downloaderAdvance?.[key] === true) inherited[key] = true;
+    next[key] = true;
   }
-  if (Object.keys(inherited).length === 0) return options;
   return {
     ...options,
-    advanceAddTorrentOptions: {
-      ...inherited,
-      ...(options.advanceAddTorrentOptions ?? {}),
-    },
+    advanceAddTorrentOptions: next,
   };
 }
 

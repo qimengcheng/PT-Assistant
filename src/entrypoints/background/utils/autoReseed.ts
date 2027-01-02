@@ -204,8 +204,8 @@ async function sendOne(task: IKeepUploadTask, item: IKeepUploadTaskItem, downloa
     task,
     item,
     baseEntry: task.baseLocal ? null : task.items[0] ?? null,
-    // 下载器那一份配置：`feature.DefaultAutoStart` 与 `advanceAddTorrentOptions` 里的
-    // 「顺序下载 / 先下载首尾」开关都要带给 `buildReseedAddTorrentOptions`
+    // 下载器那一份配置：`feature.DefaultAutoStart` 决定是否暂停；「顺序下载 / 先下载首尾」
+    // 不再看它的开关，`buildReseedAddTorrentOptions` 里默认就带上
     downloader: downloader as Parameters<typeof buildReseedAddTorrentOptions>[0]["downloader"],
     siteName,
   });

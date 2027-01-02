@@ -177,10 +177,11 @@ describe("buildReseedAddTorrentOptions：默认标签 = 这一条所属站点的
 });
 
 /**
- * 辅种推送继承下载器设置里的「顺序下载 / 先下载首尾」两颗开关
- * （用户 2026-12-27：「辅种任务推送的时候，能自动勾选『按顺序下载』和『首先下载首尾』吗？」）。
+ * 辅种推送默认勾上「顺序下载 / 先下载首尾」两颗开关
+ * （用户 2026-12-27：「辅种任务推送的时候，能自动勾选『按顺序下载』和『首先下载首尾』吗？」；
+ * 2027-01-02 纠正：上一版只看下载器设置、默认没勾就带不出去，改成推送时默认开）。
  */
-describe("buildReseedAddTorrentOptions：继承下载器的顺序下载 / 先下载首尾开关", () => {
+describe("buildReseedAddTorrentOptions：默认勾上顺序下载 / 先下载首尾", () => {
   const task = (over: Partial<IKeepUploadTask> = {}): IKeepUploadTask => ({
     id: "t1",
     time: 1_700_000_000_000,
@@ -215,7 +216,20 @@ describe("buildReseedAddTorrentOptions：继承下载器的顺序下载 / 先下
       siteName: "PT Zone",
     });
 
-  it("qBittorrent 下载器勾了两颗开关：基准与副本都带上", () => {
+  it("下载器设置里没勾（或压根没配）：基准与副本都默认带上", () => {
+    const off: TDownloader = {
+      advanceAddTorrentOptions: { sequentialDownload: false, firstLastPiecePrio: false },
+    };
+    for (const downloader of [undefined, {} as TDownloader, off, { advanceAddTorrentOptions: {} } as TDownloader]) {
+      for (const isBase of [true, false]) {
+        const advance = build(task(), downloader, { isBase }).advanceAddTorrentOptions;
+        expect(advance?.sequentialDownload).toBe(true);
+        expect(advance?.firstLastPiecePrio).toBe(true);
+      }
+    }
+  });
+
+  it("qBittorrent 下载器勾了两颗开关：同样带上", () => {
     const downloader: TDownloader = {
       advanceAddTorrentOptions: { sequentialDownload: true, firstLastPiecePrio: true },
     };
@@ -226,28 +240,13 @@ describe("buildReseedAddTorrentOptions：继承下载器的顺序下载 / 先下
     }
   });
 
-  it("Deluge 下载器勾了两颗开关（键名不同）：同样带上", () => {
-    const downloader: TDownloader = {
-      advanceAddTorrentOptions: { sequential_download: true, prioritize_first_last_pieces: true },
-    };
-    const advance = build(task(), downloader, { isBase: true }).advanceAddTorrentOptions;
+  it("Deluge 那组键名也默认带上", () => {
+    const advance = build(task(), undefined, { isBase: true }).advanceAddTorrentOptions;
     expect(advance?.sequential_download).toBe(true);
     expect(advance?.prioritize_first_last_pieces).toBe(true);
   });
 
-  it("没勾 / 没配置下载器时不带这两个键（基准那条连空对象都不多出来）", () => {
-    const off: TDownloader = {
-      advanceAddTorrentOptions: { sequentialDownload: false, firstLastPiecePrio: false },
-    };
-    for (const downloader of [undefined, {} as TDownloader, off, { advanceAddTorrentOptions: {} } as TDownloader]) {
-      const options = build(task(), downloader, { isBase: true });
-      expect(options.advanceAddTorrentOptions?.sequentialDownload).toBeUndefined();
-      expect(options.advanceAddTorrentOptions?.firstLastPiecePrio).toBeUndefined();
-      expect(options.advanceAddTorrentOptions).toBeUndefined();
-    }
-  });
-
-  it("只继承这几颗开关：下载器级 skip_checking / autoTMM 不漏给辅种（基准仍不跳过校验）", () => {
+  it("只带这几颗开关：下载器级 skip_checking / autoTMM 不漏给辅种（基准仍不跳过校验）", () => {
     const downloader: TDownloader = {
       advanceAddTorrentOptions: {
         skip_checking: true,
@@ -267,7 +266,7 @@ describe("buildReseedAddTorrentOptions：继承下载器的顺序下载 / 先下
     expect(copy?.sequentialDownload).toBe(true);
   });
 
-  it("任务自己记过的高级选项优先于下载器级，并且不被继承过程冲掉", () => {
+  it("任务里存过旧值（含 false）也不影响：顺序开关一律以开发出，其它高级选项原样保留", () => {
     const t = task({
       downloadOptions: {
         downloaderId: "d1",
@@ -276,12 +275,9 @@ describe("buildReseedAddTorrentOptions：继承下载器的顺序下载 / 先下
         },
       },
     });
-    const downloader: TDownloader = {
-      advanceAddTorrentOptions: { sequentialDownload: true, firstLastPiecePrio: true },
-    };
-    const advance = build(t, downloader, { isBase: true }).advanceAddTorrentOptions;
+    const advance = build(t, undefined, { isBase: true }).advanceAddTorrentOptions;
     expect(advance?.contentLayout).toBe("NoSubfolder");
-    expect(advance?.sequentialDownload).toBe(false);
+    expect(advance?.sequentialDownload).toBe(true);
     expect(advance?.firstLastPiecePrio).toBe(true);
   });
 });

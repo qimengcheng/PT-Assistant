@@ -127,6 +127,7 @@
         "paused": "已暂停",
         "pending": "待确认",
         "downloading": "下载中",
+        "checking": "校验中",
         "notFound": "下载器中未找到",
         "untracked": "未匹配到下载器条目"
       },
@@ -141,6 +142,7 @@
         "idle": "未回查",
         "baseMissing": "未发现基准种子",
         "baseDownloading": "基准下载中",
+        "baseChecking": "基准校验中",
         "baseReady": "基准下载完成",
         "reseeding": "辅种中",
         "done": "辅种完成",

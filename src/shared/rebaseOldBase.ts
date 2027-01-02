@@ -52,6 +52,39 @@ export function decideOldBaseRemoval<TId>(input: IOldBaseRemovalInput<TId>): TOl
   return { outcome: "removed", id: hit.id };
 }
 
+/**
+ * 「换基准过渡标记」（`task.rebaseTo`）多久作废。
+ *
+ * 页面发种子那一步最长是「回站点取 .torrent 的 30 秒超时 + 交给下载器」，10 分钟给足余量；
+ * 页面中途被关掉 / 崩掉时也不会把任务一直锁住（过期后后台按正常规则走）。
+ */
+export const REBASE_TO_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * 这条任务此刻是不是正处在「用户点了设为基准、还没落盘」的过渡期。
+ * 判据读 `task.rebaseTo` 的 hash 与时刻：没写、或已经超过 `REBASE_TO_TTL_MS` 都算不在过渡期。
+ */
+export function isRebaseInFlight(
+  task: { rebaseTo?: { hash?: string; at?: number } } | undefined,
+  now: number,
+): boolean {
+  const hash = String(task?.rebaseTo?.hash ?? "").trim();
+  const at = Number(task?.rebaseTo?.at ?? 0);
+  if (!hash || !Number.isFinite(at) || at <= 0) return false;
+  return now - at <= REBASE_TO_TTL_MS;
+}
+
+/**
+ * 过渡期里「要换上去的那一条」的 infoHash（小写）；不在过渡期返回空串。
+ * 页面与后台都拿它覆盖 `items[0]` 来认基准（判 isBase / 不暂停）。
+ */
+export function rebaseTargetHash(
+  task: { rebaseTo?: { hash?: string; at?: number } } | undefined,
+  now: number,
+): string {
+  return isRebaseInFlight(task, now) ? String(task!.rebaseTo!.hash).trim().toLowerCase() : "";
+}
+
 /** 后台替「换基准待删旧基准」重试删除时，失败到这个次数就放弃（否则每分钟撞一次） */
 export const PENDING_OLD_BASE_MAX_TRIES = 3;
 

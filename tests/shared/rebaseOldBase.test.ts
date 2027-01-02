@@ -9,7 +9,13 @@ import { describe, expect, it } from "vitest";
 
 import { readFileSync } from "node:fs";
 
-import { decideOldBaseRemoval, planPendingOldBaseRemoval } from "@/shared/rebaseOldBase.ts";
+import {
+  REBASE_TO_TTL_MS,
+  decideOldBaseRemoval,
+  isRebaseInFlight,
+  planPendingOldBaseRemoval,
+  rebaseTargetHash,
+} from "@/shared/rebaseOldBase.ts";
 
 type Input = Parameters<typeof decideOldBaseRemoval<string>>[0];
 
@@ -129,14 +135,22 @@ describe("辅种任务页的模板与调用顺序", () => {
     expect(body![0]).not.toMatch(/removeData:\s*true/);
   });
 
-  it("换基准那一趟的先后：先发送 → 发成功才存顺序 → 才删原基准；没发出去就退回顺序、存储根本没写", () => {
+  it("换基准那一趟的先后：先起过渡标记 → 发送 → 发成功才存顺序 → 清标记 → 才删原基准；没发出去就退回顺序、存储根本没写", () => {
     const body = /async function setAsBaseTorrent[\s\S]*?\n\}/.exec(sfc);
     expect(body, "找不到 setAsBaseTorrent 本体").toBeTruthy();
     const at = (s: string) => body![0].indexOf(s);
     const sent = at("const sent = await sendTorrentsToDownloader");
     expect(sent).toBeGreaterThan(-1);
+    // 过渡标记必须在发送之前写（v0.139.4）：发送期间存储里的 items[0] 还是旧基准，
+    // 没有这个标记，后台/回查会把刚进下载器、正在校验的新基准当成「在下载的辅种条目」暂停
+    expect(at("await markRebaseTo(task, item)")).toBeGreaterThan(-1);
+    expect(at("await markRebaseTo(task, item)")).toBeLessThan(sent);
     expect(at("updateKeepUploadTask")).toBeGreaterThan(sent);
     expect(at("await dropOldBase")).toBeGreaterThan(at("updateKeepUploadTask"));
+    // 成功那一支：落盘之后、删旧基准之前先把标记清掉
+    const clearAt = body![0].lastIndexOf("await clearRebaseTo(task)");
+    expect(clearAt).toBeGreaterThan(at("updateKeepUploadTask"));
+    expect(at("await dropOldBase")).toBeGreaterThan(clearAt);
     // 「没发出去就不许删、也不许写存储」是这条链上唯一那道闸，被拆掉就会留下「既没新的也没旧的」，
     // 且存储里新条占着第一位让按钮没法重试（v0.139.3 之前的事故）。
     // ⚠️ 这里必须先验 it 存在再用位置比：`indexOf` 找不到时是 -1，而 -1 小于任何位置，
@@ -146,6 +160,8 @@ describe("辅种任务页的模板与调用顺序", () => {
     expect(gate![0]).toContain("return;");
     expect(gate![0]).toContain("task.items.splice(0, 1)");
     expect(gate![0]).toContain("task.items.splice(itemIndex, 0, item)");
+    // 失败退回时也要把过渡标记清掉（否则失败后十分钟内后台都以为正在换基准、什么都不做）
+    expect(gate![0]).toContain("await clearRebaseTo(task)");
     expect(at("if (!sent)")).toBeLessThan(at("updateKeepUploadTask"));
     expect(at("if (!sent)")).toBeLessThan(at("await dropOldBase"));
   });
@@ -243,5 +259,35 @@ describe("换基准待删旧基准：后台什么时候动手", () => {
 
   it("「新基准没就绪」排在「旧基准该不该删」之前 —— 新的是坏的就不许先把旧的清掉", () => {
     expect(plan({ newBasePresent: false, sameInTask: 1 })).toEqual({ kind: "wait", reason: "newBaseNotReady" });
+  });
+});
+
+/**
+ * 「正在换基准」的过渡标记（`task.rebaseTo`，v0.139.4）。
+ * 有它的时候页面与后台都认它指向的那一条是基准（正在校验/下载不暂停、后台不动手）。
+ * 过期规则要钉住：页面中途被关掉也不能把任务永久锁住。
+ */
+describe("换基准过渡标记：什么时候还算「正在换」", () => {
+  const now = 1_000_000;
+  const task = (over: { hash?: string; at?: number } = {}) => ({
+    rebaseTo: { hash: "BB", at: now - 5_000, ...over },
+  });
+
+  it("刚写下的标记算在过渡期，且目标 hash 归一成小写", () => {
+    expect(isRebaseInFlight(task(), now)).toBe(true);
+    expect(rebaseTargetHash(task(), now)).toBe("bb");
+  });
+
+  it("没写标记 / hash 为空 / 时刻非法 → 不算过渡期", () => {
+    expect(isRebaseInFlight(undefined, now)).toBe(false);
+    expect(isRebaseInFlight({}, now)).toBe(false);
+    expect(isRebaseInFlight(task({ hash: "  " }), now)).toBe(false);
+    expect(isRebaseInFlight(task({ at: 0 }), now)).toBe(false);
+    expect(rebaseTargetHash({}, now)).toBe("");
+  });
+
+  it("超过有效期 → 自动作废（页面中途关掉不会把任务一直锁住）", () => {
+    expect(isRebaseInFlight(task({ at: now - REBASE_TO_TTL_MS - 1 }), now)).toBe(false);
+    expect(rebaseTargetHash(task({ at: now - REBASE_TO_TTL_MS - 1 }), now)).toBe("");
   });
 });

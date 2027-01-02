@@ -69,6 +69,25 @@ describe("reseedStage：异常优先与基准那条", () => {
     });
     expect(info.stage).toBe("baseDownloading");
     expect(info.progress).toBe(42);
+    expect(info.baseChecking).toBe(false);
+  });
+
+  it("基准在**校验**时进度是校验进度：档位仍是 baseDownloading 但标出 baseChecking（界面改说「校验中」）", () => {
+    const base = judgeReseedTorrent({ state: "checking", rawState: "checkingDL", progress: 57, isCompleted: false }, { isBase: true });
+    expect(base.verdict).toBe("pending");
+    expect(base.checking).toBe(true);
+    expect(base.downloading).toBe(false);
+    const info = reseedStage({ checked: true, base, others: [notFound()] });
+    expect(info.stage).toBe("baseDownloading");
+    expect(info.progress).toBe(57);
+    expect(info.baseChecking).toBe(true);
+  });
+
+  it("校验中的辅种条目也不说成「下载中」，并标出 checking", () => {
+    const s = judgeReseedTorrent({ state: "checking", rawState: "checkingDL", progress: 30, isCompleted: false });
+    expect(s.verdict).toBe("pending");
+    expect(s.checking).toBe(true);
+    expect(s.downloading).toBe(false);
   });
 });
 

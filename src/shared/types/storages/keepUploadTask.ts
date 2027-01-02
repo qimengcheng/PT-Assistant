@@ -222,6 +222,31 @@ export interface IKeepUploadTaskPendingOldBase {
 }
 
 /**
+ * 「正在换基准：把这一条换到第一位」的过渡标记（v0.139.4）。
+ *
+ * 为什么要有它：`setAsBaseTorrent` 改成「先发送、发成功才把新顺序落盘」之后（v0.139.3，
+ * 目的是发送失败时列表还能原样重试），从点击到落盘之间隔着一整段发送时间（回站点取 .torrent
+ * → 交给下载器）。这段时间里**存储里的 `items[0]` 还是旧基准**，而新基准已经进了下载器并开始
+ * 校验 / 下载 —— 后台那一轮若拿着旧顺序去看，它就是个「在下载、却不在第一位」的辅种条目，
+ * 正撞上「辅种条目在下载 = 数据不对 = 立刻暂停」那条老规则，于是刚换上去的新基准被暂停了
+ * （用户 2027-01-02 截图：新基准停在 28.7% 的校验进度上显示「已停止」）。
+ *
+ * 所以页面在发之前先写下「这次要换到的是哪一条」，落盘或失败后再清掉；标记有效期间：
+ * - 页面与后台都把它当成基准来判（「基准在下载/校验是进度不是故障」，不暂停）；
+ * - 后台这一轮不为这条任务做任何自动动作（不补发、不暂停、不替它删旧基准），避免和用户
+ *   手上这一下抢；
+ * - 带 `at` 是为了页面中途关掉 / 崩掉时标记会自己过期（`REBASE_TO_TTL_MS`），不会把任务永久锁住。
+ */
+export interface IKeepUploadTaskRebaseTo {
+  /** 换上去那一条的 infoHash（小写） */
+  hash: string;
+  /** 只给人看：日志里点得出是哪一条 */
+  title?: string;
+  /** 标记写下的时刻 */
+  at: number;
+}
+
+/**
  * 最近一次「拿下载器那边的状态和任务对账」的结论，连时刻一起存。
  *
  * 为什么必须落盘（v0.68.1）：这一份原先只存在页面组件的一个 `ref` 里，换一页 / 重加载设置页就没了，
@@ -261,6 +286,8 @@ export interface IKeepUploadTask {
   autoReseed?: boolean;
   /** 自动辅种走到哪一步了，见 `IKeepUploadTaskAutoState` */
   autoState?: IKeepUploadTaskAutoState;
+  /** 换基准发送期间的过渡标记（换上去的那一条），见 `IKeepUploadTaskRebaseTo` */
+  rebaseTo?: IKeepUploadTaskRebaseTo;
   /** 「换基准时旧基准还没删掉」的待办（后台下一轮替它收尾），见 `IKeepUploadTaskPendingOldBase` */
   pendingOldBase?: IKeepUploadTaskPendingOldBase;
   /** 最近一次对账查到的结论，见 `IKeepUploadTaskVerify`。没查过就没这一项，界面上写「未回查」 */

@@ -127,6 +127,7 @@
         "paused": "Paused",
         "pending": "Pending",
         "downloading": "Downloading",
+        "checking": "Checking",
         "notFound": "Not in downloader",
         "untracked": "Not matched to an entry in the downloader"
       },
@@ -141,6 +142,7 @@
         "idle": "Not checked",
         "baseMissing": "Base not found yet",
         "baseDownloading": "Downloading base",
+        "baseChecking": "Checking base",
         "baseReady": "Base complete",
         "reseeding": "Reseeding",
         "done": "All seeded",

@@ -37,7 +37,7 @@ import DeleteTaskConfirm from "./DeleteTaskConfirm.vue";
 import MoveTaskPathDialog from "./MoveTaskPathDialog.vue";
 import { buildReseedAddTorrentOptions } from "./autoReseed.ts";
 import { reseedScanSeedOfTask } from "@/shared/reseedScanPlan.ts";
-import { decideOldBaseRemoval } from "@/shared/rebaseOldBase.ts";
+import { decideOldBaseRemoval, isRebaseInFlight, rebaseTargetHash } from "@/shared/rebaseOldBase.ts";
 import { ignoresRemoveData, planReseedCopyRemoval } from "@/shared/reseedCopyRemoval.ts";
 import { decidePromoteItemToBase, type TPromoteBaseBlock } from "@/shared/reseedPromoteBase.ts";
 import {
@@ -1195,6 +1195,35 @@ async function sendTorrentsToDownloader(
  * - 发送成功才写存储，再删旧基准（删是不可逆的那一半）；删不掉就记一条待办交给后台下一轮收尾
  *   （`markPendingOldBase`，后台在 `entrypoints/background/utils/autoReseed.ts` 里执行）。
  */
+/**
+ * 记下「正在换成这一条基准」的过渡标记（`task.rebaseTo`）。
+ * 必须在发送之前写进存储：发送期间存储里的 `items[0]` 还是旧基准，后台那一轮（以及页面这头的
+ * 回查）若不知道要换的是哪一条，就会把刚进下载器、正在校验/下载的新基准当成「在下载的辅种条目」
+ * 按异常暂停（用户 2027-01-02 那一幕）。规则见 `IKeepUploadTaskRebaseTo`。
+ */
+async function markRebaseTo(task: IKeepUploadTask, item: IKeepUploadTaskItem) {
+  const hash = String(item.hash ?? "").trim().toLowerCase();
+  if (!hash) return;
+  const rebaseTo = { hash, title: item.title, at: Date.now() };
+  try {
+    await sendMessage("patchKeepUploadTaskRebaseTo", { taskId: task.id, rebaseTo });
+    task.rebaseTo = rebaseTo;
+  } catch {
+    // 写不进标记不挡住换基准本身：发送照常走，只是少了过渡期的保护
+  }
+}
+
+/** 清掉「正在换基准」过渡标记（发送失败 / 落盘成功 / 顺序保存失败都要清） */
+async function clearRebaseTo(task: IKeepUploadTask) {
+  if (!task.rebaseTo) return;
+  try {
+    await sendMessage("patchKeepUploadTaskRebaseTo", { taskId: task.id, rebaseTo: null });
+  } catch {
+    // 清不掉：标记带 `at`，超过 `REBASE_TO_TTL_MS` 会自己作废
+  }
+  task.rebaseTo = undefined;
+}
+
 async function setAsBaseTorrent(task: IKeepUploadTask, itemIndex: number) {
   if (itemIndex === 0 || sending.value[task.id]) {
     return;
@@ -1206,11 +1235,15 @@ async function setAsBaseTorrent(task: IKeepUploadTask, itemIndex: number) {
   const oldBase = task.items[0];
   task.items.unshift(item);
 
+  // 发送前先起过渡标记：发送期间后台/回查按它认「新基准正在路上」，不把正在校验/下载的新基准当异常暂停
+  await markRebaseTo(task, item);
+
   const sent = await sendTorrentsToDownloader(task, [item], "base");
   if (!sent) {
     // 发送那一步自己已经报过原因了。顺序退回原样：存储一直没动过，界面也不能停在「新条已占第一位」
     task.items.splice(0, 1);
     task.items.splice(itemIndex, 0, item);
+    await clearRebaseTo(task);
     runtimeStore.showSnakebar(t("KeepUploadTask.rebase.sendFailed"), { color: "warning" });
     return;
   }
@@ -1221,11 +1254,13 @@ async function setAsBaseTorrent(task: IKeepUploadTask, itemIndex: number) {
   } catch (e) {
     task.items.splice(0, 1);
     task.items.splice(itemIndex, 0, item);
+    await clearRebaseTo(task);
     runtimeStore.showSnakebar(t("KeepUploadTask.setBaseError"), { color: "error" });
     console.error("[KeepUploadTask] 新基准已发送，但切换顺序保存失败，顺序已回退", e);
     return;
   }
 
+  await clearRebaseTo(task);
   await dropOldBase(task, oldBase);
 }
 
@@ -1572,8 +1607,13 @@ async function recheckSeeding(only?: TKeepUploadTaskKey[], { quiet = false } = {
 
       const index = new Map(torrents.map((t) => [String(t.infoHash).toLowerCase(), t]));
       for (const task of group) {
-        // 基准那条的「还在下」是进度，不是故障 —— 判成 wrong 会被下面那句自动暂停把基准停掉
-        const baseHash = task.baseLocal ? "" : String(task.items[0]?.hash ?? "").toLowerCase();
+        // 基准那条的「还在下 / 正在校验」是进度，不是故障 —— 判成 wrong 会被下面那句自动暂停把基准停掉。
+        // 换基准发送期间（`rebaseTo` 过渡标记）认「要换上去的那一条」为基准：此时存储里的 items[0] 还是旧基准，
+        // 若不认标记，新基准会被当成「在下载的辅种条目」判 wrong 并暂停（用户 2027-01-02 那一幕）。
+        const rebasePending = !task.baseLocal && isRebaseInFlight(task, Date.now());
+        const baseHash = task.baseLocal
+          ? ""
+          : rebaseTargetHash(task, Date.now()) || String(task.items[0]?.hash ?? "").toLowerCase();
         /**
          * 在上一份结论上改，而不是整块换掉：一次回查只覆盖这次真的查到过的那几条 hash，
          * 没在列表里出现的旧条目留着（按 hash 存、不按序号，「设为基准种子」会重排 items）。
@@ -1596,11 +1636,15 @@ async function recheckSeeding(only?: TKeepUploadTaskKey[], { quiet = false } = {
               : undefined,
             { isBase: hash !== "" && hash === baseHash },
           );
-          statuses[hash] = status;
+          // 换基准过渡期里，旧基准此刻停在下载中 / 已暂停是中间态：按 pending 落库，
+          // 和「停止暂停」同一口径，免得那几秒里界面闪一下「N 条未正常做种」。
+          statuses[hash] =
+            rebasePending && status.verdict === "wrong" ? { ...status, verdict: "pending" } : status;
           if (status.verdict === "seeding") seeding++;
           // 「校验失败要立刻暂停该种子」：判据里只有 wrong 会走到这里，中间态（正在校验、
-          // 刚发出去还没进列表）不动它
-          if (shouldPauseReseed(status.verdict)) {
+          // 刚发出去还没进列表）不动它。换基准发送期间整个任务都不暂停 —— 新基准还在路上，
+          // 旧基准也还没删，这一小段里动手只会打到自己人。
+          if (shouldPauseReseed(status.verdict) && !rebasePending) {
             wrong++;
             /**
              * `found` 这半是消息类型逼出来的：`pauseClientTorrent` 的 `id` 原先标 `any`，
@@ -1704,6 +1748,11 @@ const reseedVerdictText = computed<Record<TReseedVerdict, string>>(() => ({
  * 结论本身不动（`wrong` / 暂停 / 排序档位都不受影响），只换措辞。
  */
 function itemVerdictText(status?: IReseedItemStatus): string {
+  // 校验中的进度是校验进度，不是下载进度：先说「校验中」再说「下载中」
+  if (status?.verdict === "pending" && status.checking) {
+    const label = t("KeepUploadTask.recheck.state.checking");
+    return typeof status.progress === "number" ? `${label} ${Math.round(status.progress)}%` : label;
+  }
   if (status?.verdict === "pending" && status.downloading) {
     const label = t("KeepUploadTask.recheck.state.downloading");
     // 没报进度就只说「下载中」，不替下载器编一个 0%
@@ -1746,11 +1795,19 @@ function taskStage(task: IKeepUploadTask) {
   const list = trackableItems(task);
   const baseLocal = !!task.baseLocal;
   const statusOf = (item: IKeepUploadTask["items"][number]) => perTask?.[String(item.hash).toLowerCase()];
+  /**
+   * 换基准发送期间以过渡标记（`rebaseTo`）那一条为基准：那一刻存储里的 `items[0]` 还可能是旧基准，
+   * 不认标记就会把「正在校验 / 下载的新基准」按旧顺序算成辅种条目，进度那一列跟着报错。
+   */
+  const rebaseHash = baseLocal ? "" : rebaseTargetHash(task, Date.now());
+  const baseItem = rebaseHash
+    ? list.find((item) => String(item.hash).toLowerCase() === rebaseHash)
+    : list[0];
   return reseedStage({
     checked: !!perTask,
     baseLocal,
-    base: baseLocal || !list[0] ? undefined : statusOf(list[0]),
-    others: (baseLocal ? list : list.slice(1)).map(statusOf),
+    base: baseLocal || !baseItem ? undefined : statusOf(baseItem),
+    others: (baseLocal ? list : list.filter((item) => item !== baseItem)).map(statusOf),
     untracked: task.items.length - list.length,
   });
 }
@@ -1771,9 +1828,11 @@ function stageText(task: IKeepUploadTask): string {
   // wrong 那一档直接报数，不写「未正常做种」再在第二行重复一遍条数
   if (stage === "wrong") return t("KeepUploadTask.recheck.stage.wrong", { count: info.wrongCount });
   const label = reseedStageLabel.value[stage];
-  // 没报进度就只说「基准下载中」，不替下载器编一个 0%（同 v0.60.3 那条 `toPercent` 的口径）
+  // 没报进度就只说「基准下载中」，不替下载器编一个 0%（同 v0.60.3 那条 `toPercent` 的口径）。
+  // 校验中时下载器给的 progress 是**校验进度**：说成「基准下载中」是把校验当成了下载（用户 2027-01-02 截图）。
   if (stage === "baseDownloading") {
-    return typeof info.progress === "number" ? `${label} ${Math.round(info.progress)}%` : label;
+    const text = info.baseChecking ? t("KeepUploadTask.recheck.stage.baseChecking") : label;
+    return typeof info.progress === "number" ? `${text} ${Math.round(info.progress)}%` : text;
   }
   // x/y 的分母是除基准外的条数：基准是前提，不算进「辅种进度」
   if ((stage === "reseeding" || stage === "done") && info.totalCount > 0) {

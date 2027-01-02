@@ -149,6 +149,21 @@ onMessage("patchKeepUploadTaskPendingOldBase", async ({ data }) => {
 });
 
 /**
+ * 只写 / 清掉 `rebaseTo`（「换基准发送中」的过渡标记）。
+ * 传 `null` = 清掉；整条写回同样不碰它（见 `mergeTaskPreservingAutoState`）。
+ */
+onMessage("patchKeepUploadTaskRebaseTo", async ({ data }) => {
+  const { taskId, rebaseTo } = data;
+  await enqueue(async () => {
+    const tasks = (await extStore.getItem(STORAGE_KEY)) as TKeepUploadTaskStorageSchema | null;
+    if (!tasks || !tasks[taskId]) return;
+    if (rebaseTo) tasks[taskId].rebaseTo = rebaseTo;
+    else delete tasks[taskId].rebaseTo;
+    await extStore.setItem(STORAGE_KEY, tasks);
+  });
+});
+
+/**
  * 删除辅种任务
  */
 export function deleteKeepUploadTask(taskId: TKeepUploadTaskKey): Promise<void> {

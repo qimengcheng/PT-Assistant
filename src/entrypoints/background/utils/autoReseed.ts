@@ -42,7 +42,9 @@ import {
 } from "@/shared/reseedPath.ts";
 import {
   PENDING_OLD_BASE_MAX_TRIES,
+  isRebaseInFlight,
   planPendingOldBaseRemoval,
+  rebaseTargetHash,
   type TOldBaseHoldReason,
 } from "@/shared/rebaseOldBase.ts";
 import {
@@ -250,12 +252,30 @@ async function sendOne(task: IKeepUploadTask, item: IKeepUploadTaskItem, downloa
  */
 function resolveBaseHash(task: IKeepUploadTask, torrents: readonly CTorrent[] | undefined): string {
   if (task.baseLocal) return String(task.baseLocal.hash).toLowerCase();
+  // 「正在换基准」过渡期（`rebaseTo`）：存储里的 items[0] 还是旧基准，要认的是要换上去的那一条
+  const rebaseHash = rebaseTargetHash(task, Date.now());
+  if (rebaseHash) return rebaseHash;
   const own = String(task.items[0]?.hash ?? "").trim();
   if (own) return own.toLowerCase();
   const base = task.items[0];
   if (!base || !torrents) return "";
   const outcome = linkItemToTorrent({ title: base.title, size: base.size }, torrents);
   return outcome.kind === "linked" ? outcome.infoHash.toLowerCase() : "";
+}
+
+/**
+ * 「这条任务的基准布局」的指纹：拿它比对「动过手之前读到的任务」与「动手前再读一次的最新任务」。
+ * 只要用户改了基准 / 条目的顺序 / 下载器（换基准、删条目、换基准来源），指纹就变。
+ */
+function taskLayoutOf(task: IKeepUploadTask): string {
+  return JSON.stringify({
+    baseLocal: task.baseLocal?.hash ?? null,
+    items: (task.items ?? []).map((item) => [
+      String(item.hash ?? "").toLowerCase(),
+      item.site ?? null,
+      item.title ?? null,
+    ]),
+  });
 }
 
 /** 除了「上次跑的时刻」以外有没有真变化 —— 没变化就不碰 chrome.storage */
@@ -492,11 +512,27 @@ async function autoReseedTick() {
       }
     }
 
-    for (const task of group) {
+    for (const snapshotTask of group) {
+      /**
+       * 一轮开头读到的 `tasks` 是**整轮共用的快照**，而一轮可能跑几十秒（逐条回站点取 .torrent 再 add）。
+       * 轮到这条任务时，用户可能已经改过它（换基准 / 改目录 / 删条目）—— 拿旧快照判会按旧顺序认基准：
+       * 刚换上去的新基准在旧顺序里只是「一条还在下载的辅种条目」，正撞上「辅种在下载 = 异常」那条规则，
+       * 于是新基准校验完就被暂停（用户 2027-01-02 那一幕）。所以处理每条任务之前重读一次它的最新版本。
+       */
+      let task = snapshotTask;
+      try {
+        const fresh = await sendMessage("getKeepUploadTaskById", snapshotTask.id);
+        if (!fresh || !fresh.id) continue; // 这一轮里任务已经被删掉
+        if (String(fresh.downloadOptions?.downloaderId ?? "") !== downloaderId) continue; // 已经改挂到别的下载器
+        task = fresh;
+      } catch {
+        // 读不到最新版本就按快照继续（下面动手前还会再核一次）
+      }
       // 一条任务的任何意外都不许终止整轮：这一层以前没有隔离罩，`resolveBaseHash` /
       // `planAutoReseed` / 最后那次写回只要抛一下，后面所有下载器组、所有任务这一分钟就都不再推进
       // （他这次问的「别的怎么也受影响」，一半是下面那个逐条发送的挡，另一半就是这里）。
       try {
+        const rebasing = isRebaseInFlight(task, Date.now());
         const baseHash = resolveBaseHash(task, torrents);
         const probe = (hash?: string): IReseedItemStatus | undefined => {
           const key = String(hash ?? "").toLowerCase();
@@ -543,7 +579,7 @@ async function autoReseedTick() {
          * 不认它就会把刚换下来的旧基准当异常条目去暂停 / 计数。
          */
         const pendingOldHash = String(task.pendingOldBase?.hash ?? "").toLowerCase();
-        if (pendingOldHash) {
+        if (pendingOldHash && !rebasing) {
           await settlePendingOldBase({
             task,
             pendingHash: pendingOldHash,
@@ -557,6 +593,12 @@ async function autoReseedTick() {
         // 没开自动辅种的到这儿就结束：**只看不动手** —— 不发种子、不暂停、不弹通知。
         // 「查」和「动他的种子」是两件事，用户关的是后者，不是前者。
         if (task.autoReseed !== true) continue;
+        /**
+         * 用户正在换基准（`rebaseTo` 过渡标记仍在）：这一轮对这条任务什么都不做 ——
+         * 不发基准 / 不发辅种 / 不暂停 / 不弹通知。新基准还在路上，旧基准也还没删，
+         * 这时候按旧顺序动手只会打到自己人（新基准被当成下载中的辅种条目暂停）。
+         */
+        if (rebasing) continue;
 
         const base = probe(baseHash);
         /** 除基准外的全部条目（`baseLocal` 那种任务里就是整份 items） */
@@ -630,6 +672,29 @@ async function autoReseedTick() {
           state: stateForPlan,
           now: Date.now(),
         });
+
+        /**
+         * 动手前再核一次任务的最新版本：这一轮从开头快照走到这里已经过了若干次 await（查下载器、
+         * 等分类表、上一轮发送……），期间用户可能点了换基准 / 改了目录 / 删了条目 / 换了下载器。
+         * 布局变了或正处在换基准过渡期（`rebaseTo`）本轮就什么都不做 —— 下一轮按最新的任务来。
+         * 尤其不能拿旧顺序去暂停：换上去的新基准在旧顺序里只是「还在下载的辅种条目」，
+         * 会被误判成异常暂停（用户 2027-01-02 那一幕：新基准校验完 28.7% 就被停了）。
+         */
+        let latestTask: IKeepUploadTask | undefined;
+        try {
+          latestTask = await sendMessage("getKeepUploadTaskById", task.id);
+        } catch {
+          latestTask = undefined;
+        }
+        if (
+          !latestTask ||
+          !latestTask.id ||
+          String(latestTask.downloadOptions?.downloaderId ?? "") !== downloaderId ||
+          isRebaseInFlight(latestTask, Date.now()) ||
+          taskLayoutOf(latestTask) !== taskLayoutOf(task)
+        ) {
+          continue;
+        }
 
         const next = { ...tick.next };
 

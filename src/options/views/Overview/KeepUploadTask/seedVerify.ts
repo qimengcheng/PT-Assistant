@@ -51,6 +51,13 @@ export interface IReseedItemStatus {
    * 这一项只让界面把基准那一格的「待确认」换成「下载中 N%」，别说成「还没判出来」。
    */
   downloading?: boolean;
+  /**
+   * 下载器报的是「正在校验」这一族状态（qBittorrent 的 `checkingUP/DL`、`queuedForChecking`、
+   * `checkingResumeData` 等）。**校验期间的 `progress` 是校验进度，不是下载进度** ——
+   * 界面必须按这一位把它说成「校验中 N%」，不能写成「下载中 N%」（用户 2027-01-02 截图：
+   * 校验到 57% 时那一列写着「基准下载中 57%」）。
+   */
+  checking?: boolean;
 }
 
 /**
@@ -112,6 +119,9 @@ const PENDING_RAW = new Set([
   "moving", // 换目录中，此刻的状态不作数
 ]);
 
+/** 其中「正在校验」的那一族：进度是校验进度而不是下载进度（界面据此改说法） */
+const CHECKING_RAW = new Set(["checkingUP", "checkingDL", "queuedForChecking", "checkingResumeData"]);
+
 /**
  * 折成一个结论。
  *
@@ -134,6 +144,7 @@ export function judgeReseedTorrent(
     completed: !!probe.isCompleted,
     // 两条来路都要认：`rawState` 只有 qBittorrent 有，别的客户端只剩归一那 7 值
     downloading: ACTIVE_DL_RAW.has(raw) || normalized === "downloading",
+    checking: CHECKING_RAW.has(raw) || (raw === "" && normalized === "checking"),
   };
 
   if (PENDING_RAW.has(raw)) return { ...status, verdict: "pending" };
@@ -262,6 +273,8 @@ export interface IReseedStageInfo {
   wrongCount: number;
   /** `baseDownloading` 时给界面显示的 0~100 */
   progress?: number;
+  /** `baseDownloading` 时基准其实在**校验**（进度是校验进度，界面写「基准校验中」） */
+  baseChecking?: boolean;
 }
 
 export function reseedStage(input: {
@@ -292,7 +305,7 @@ export function reseedStage(input: {
   if (!input.baseLocal) {
     const base = input.base;
     if (!base || base.verdict === "notFound") return info("baseMissing");
-    if (!base.completed) return info("baseDownloading", { progress: base.progress });
+    if (!base.completed) return info("baseDownloading", { progress: base.progress, baseChecking: base.checking === true });
   }
 
   if (others.length === 0) return (input.untracked ?? 0) > 0 ? info("reseeding") : info("done");

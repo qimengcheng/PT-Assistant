@@ -16,10 +16,11 @@
  * 不整条写回，理由写在那处注释里）。这里补上另一侧：**页面无事要写 autoState，就别带覆盖它**。
  */
 
-/** 只需要 `autoState` / `pendingOldBase` 这两块结构 —— 写成泛型也让这个模块在 Node 里直接可测 */
+/** 只需要 `autoState` / `pendingOldBase` / `rebaseTo` 这几块结构 —— 写成泛型也让这个模块在 Node 里直接可测 */
 export interface IAutoStateBearing {
   autoState?: unknown;
   pendingOldBase?: unknown;
+  rebaseTo?: unknown;
 }
 
 /**
@@ -31,10 +32,16 @@ export interface IAutoStateBearing {
  *
  * `pendingOldBase` 同理由后台一侧独占（设置页只通过专门的 patch 消息写它）：
  * 存储里有没有都**以存储为准**（清掉之后不能让页面手里那份旧快照又把它带回来）。
+ *
+ * `rebaseTo` 也是专门的 patch 消息写（页面在发新基准前写下、落盘或失败后清掉）：
+ * 同样以存储为准 —— 页面手里的旧快照整条写回时，不许把正在生效的过渡标记抹掉，
+ * 也不许把已经清掉的标记复活。
  */
 export function mergeTaskPreservingAutoState<T extends IAutoStateBearing>(stored: T, incoming: T): T {
   const merged = { ...incoming, autoState: stored.autoState ?? incoming.autoState };
   if (stored.pendingOldBase !== undefined) merged.pendingOldBase = stored.pendingOldBase;
   else delete merged.pendingOldBase;
+  if (stored.rebaseTo !== undefined) merged.rebaseTo = stored.rebaseTo;
+  else delete merged.rebaseTo;
   return merged;
 }

@@ -62,6 +62,7 @@ import type {
   IKeepUploadTaskAutoState,
   IKeepUploadTaskLocalBase,
   IKeepUploadTaskPendingOldBase,
+  IKeepUploadTaskRebaseTo,
   IKeepUploadTaskVerify,
   TKeepUploadTaskKey,
   TSearchSnapshotKey,
@@ -432,6 +433,14 @@ export interface ProtocolMap {
   patchKeepUploadTaskPendingOldBase(data: {
     taskId: TKeepUploadTaskKey;
     pendingOldBase: IKeepUploadTaskPendingOldBase | null;
+  }): void;
+  /**
+   * 只写 / 清掉任务里 `rebaseTo` 那一块（「正在换基准」的过渡标记，见 `IKeepUploadTaskRebaseTo`）。
+   * 页面在发新基准之前写下（传对象），新顺序落盘或发送失败后清掉（传 `null`）。
+   */
+  patchKeepUploadTaskRebaseTo(data: {
+    taskId: TKeepUploadTaskKey;
+    rebaseTo: IKeepUploadTaskRebaseTo | null;
   }): void;
   deleteKeepUploadTask(taskId: TKeepUploadTaskKey): void;
   clearKeepUploadTasks(): void;

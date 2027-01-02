@@ -676,7 +676,49 @@ export default class QBittorrent extends AbstractBittorrentClient<TorrentClientC
       }
     }
 
+    // 兜底核对：添加表单里带了「顺序下载 / 先下载首尾」不等于任务上真落了这两个状态
+    // （2027-01-02 用户实测：日志里 advanceAddTorrentOptions 两项都是 true，qB 界面仍没勾）。
+    if (addResult.success && addResult.id) {
+      await this.ensureSequentialDownloadFlags(addResult.id, advanceAddTorrentOptions);
+    }
+
     return addResult;
+  }
+
+  /**
+   * 加完任务后核对「顺序下载 / 先下载首尾」是否真的落到任务上，没落上的补一次切换。
+   *
+   * 只对「要求打开、实际仍是关」的那几项动手 —— 切换接口是取反，本来已经勾上的绝不能再调，
+   * 否则会把勾好的又关回去。拿不到任务 id（qBittorrent < 5.2 只回纯文本 "Ok."）就跳过；
+   * 查询 / 切换失败也一律吞掉：这是兜底，不影响「种子已经加入」这个结论。
+   */
+  private async ensureSequentialDownloadFlags(
+    torrentId: string,
+    advanceAddTorrentOptions: Record<string, any>,
+  ): Promise<void> {
+    const wantSeq = advanceAddTorrentOptions.sequentialDownload === true;
+    const wantFirstLast = advanceAddTorrentOptions.firstLastPiecePrio === true;
+    if (!wantSeq && !wantFirstLast) return;
+
+    try {
+      const { data } = await this.request<Array<{ hash?: string; seq_dl?: boolean; f_l_piece_prio?: boolean }>>(
+        "/torrents/info",
+        { params: { hashes: torrentId } },
+      );
+      const info = Array.isArray(data) ? (data.find((item) => item.hash === torrentId) ?? data[0]) : undefined;
+      if (!info) return;
+      const hash = info.hash ?? torrentId;
+      const togglePaths: string[] = [];
+      if (wantSeq && info.seq_dl === false) togglePaths.push("/torrents/toggleSequentialDownload");
+      if (wantFirstLast && info.f_l_piece_prio === false) togglePaths.push("/torrents/toggleFirstLastPiecePrio");
+      for (const path of togglePaths) {
+        const form = new FormData();
+        form.append("hashes", hash);
+        await this.request(path, { method: "post", data: form });
+      }
+    } catch {
+      // 兜底动作，失败不改变添加结果
+    }
   }
 
   async getAllTorrents(): Promise<QbittorrentTorrent[]> {
